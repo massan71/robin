@@ -3,6 +3,16 @@
 A native macOS app for [Robin](https://github.com/apurvsinghgautam/robin), the AI-powered dark web OSINT tool.
 It runs Tor and Robin in the background and shows Robin's interface in its own window. No Docker needed.
 
+## Install
+
+```bash
+brew tap massan71/robin
+brew trust --cask massan71/robin/robin
+brew install --cask robin
+```
+
+Or download the zip from [Releases](https://github.com/massan71/robin/releases). The app is ad-hoc signed and not notarized, so macOS blocks the first launch: open System Settings → Privacy & Security and click **Open Anyway** next to Robin.
+
 ## Build
 
 ```bash
