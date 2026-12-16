@@ -1,3 +1,4 @@
+from urllib.parse import urlparse
 import logging
 import requests
 from urllib.parse import urljoin
@@ -221,7 +222,12 @@ def _get_ollama_base_url(cfg: RobinConfig) -> Optional[str]:
     return cfg.ollama_base_url.rstrip("/") + "/"
 
 
-@_ttl_cached(lambda cfg: cfg.ollama_base_url)
+def _ollama_headers(cfg: RobinConfig) -> dict:
+    """Auth for an Ollama server that wants a key, such as Ollama Cloud."""
+    return {"Authorization": f"Bearer {cfg.ollama_api_key}"} if cfg.ollama_api_key else {}
+
+
+@_ttl_cached(lambda cfg: (cfg.ollama_base_url, cfg.ollama_api_key))
 def fetch_ollama_models(cfg: RobinConfig) -> List[str]:
     """The models Ollama serves, from its /api/tags endpoint.
 
@@ -232,7 +238,8 @@ def fetch_ollama_models(cfg: RobinConfig) -> List[str]:
         return []
 
     try:
-        resp = requests.get(urljoin(base_url, "api/tags"), timeout=_PROBE_TIMEOUT)
+        resp = requests.get(urljoin(base_url, "api/tags"), headers=_ollama_headers(cfg),
+                            timeout=_PROBE_TIMEOUT)
         resp.raise_for_status()
         models = resp.json().get("models", [])
         available = []
@@ -386,6 +393,9 @@ def resolve_model_config(model_choice: str, cfg: Optional[RobinConfig] = None):
                     # tail of every investigation is dropped before the model
                     # ever sees it, however large the model's real context is.
                     "num_ctx": cfg.ollama_num_ctx,
+                    # Explicit, so the key in RobinConfig is the one used rather
+                    # than whatever OLLAMA_API_KEY the process happens to have.
+                    "client_kwargs": {"headers": _ollama_headers(cfg)},
                 },
             }
 
@@ -440,3 +450,90 @@ def get_model_display_names(model_keys: List[str],
             prefix = "local"
         display[key] = f"[{prefix}] {key}"
     return display
+
+
+# --- Picking a model for a question ---
+
+# Models that cannot write a report: embeddings, vision-only, safety classifiers.
+_NOT_CHAT_TOKENS = ("embed", "embedding", "ocr", "guard", "moderation", "rerank",
+                    "tts", "whisper", "transcribe", "image")
+# Name parts that mark a provider's stronger tier.
+_STRONG_TOKENS = ("pro", "opus", "large", "max", "ultra", "reasoner", "r1", "thinking",
+                  "sonnet", "plus")
+_STRONG_FAMILIES = ("gpt-5", "glm-5", "glm-4.6", "kimi", "deepseek-v", "qwen3",
+                    "claude", "gemini-3", "gemini-2.5", "grok-4", "mistral-large")
+# Words that make a question an analysis rather than a lookup.
+_ANALYSIS_WORDS = {
+    "why", "how", "compare", "comparison", "assess", "assessment", "analyse", "analyze",
+    "impact", "attribution", "attribute", "behind", "timeline", "relationship", "linked",
+    "connection", "connected", "explain", "risk", "trend", "trends", "evolution", "profile",
+    "motive", "tactics", "ttps", "overview", "everything",
+}
+_PERSONAL_RE = re.compile(r"[\w.+-]+@[\w.-]+\.[a-z]{2,}|\+?\d[\d ()-]{7,}\d|\b(?:my|me|myself|i)\b",
+                          re.I)
+_SIZE_RE = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*b(?![a-z])", re.I)
+
+
+def _model_strength(name: str) -> float:
+    """A rough capability score from a model's name alone."""
+    low = name.lower()
+    score = 0.0
+    size = [float(x) for x in _SIZE_RE.findall(low)]
+    if size:
+        score += min(max(size) ** 0.5 / 5, 3.0)  # 7b ~0.5, 70b ~1.7, 120b ~2.2, cap 3
+    score += 2.0 * any(_has_tier_token(low, t) for t in _STRONG_TOKENS)
+    score += 2.5 * any(f in low for f in _STRONG_FAMILIES)
+    score -= 2.5 * any(_has_tier_token(low, t) for t in CHEAP_TIER_TOKENS)
+    score -= 4.0 * ("coder" in low or "code" in low.split("-"))
+    return score
+
+
+def _is_loopback(url: Optional[str]) -> bool:
+    host = (urlparse(url or "").hostname or "").lower()
+    return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost")
+
+
+def local_models(cfg: Optional[RobinConfig] = None) -> set:
+    """The models that run on this machine: served from a loopback address,
+    and not an Ollama "-cloud" model that a local Ollama only relays."""
+    cfg = cfg if cfg is not None else RobinConfig.from_env()
+    found = set()
+    if _is_loopback(cfg.ollama_base_url) and not getattr(cfg, "ollama_api_key", None):
+        found.update(m for m in fetch_ollama_models(cfg) if "cloud" not in m.lower())
+    if _is_loopback(cfg.llama_cpp_base_url):
+        found.update(fetch_llama_cpp_models(cfg))
+    return found
+
+
+def suggest_model(choices: List[str], question: str,
+                  local: Optional[set] = None) -> tuple:
+    """(model, reason): which of the available models suits this question.
+
+    No model call: a lookup ("acme.com leak") gets a fast model, an analysis
+    ("who is behind ... and how are they linked") a strong one, and a question
+    about a person's own data a model that runs on this machine when there is
+    one, so the pages about them are not sent to a cloud provider.
+    """
+    local = set(local or ())
+    usable = [m for m in choices
+              if not any(t in m.lower() for t in _NOT_CHAT_TOKENS)] or list(choices)
+    if not usable:
+        return "", ""
+    text = str(question or "")
+    words = re.findall(r"[\w'.@-]+", text.lower())
+    deep = len(words) > 12 or bool(_ANALYSIS_WORDS.intersection(words)) or text.count("?") > 1
+
+    if _PERSONAL_RE.search(text):
+        on_device = [m for m in usable if m in local]
+        if on_device:
+            pick = max(on_device, key=_model_strength)
+            return pick, "it runs on this Mac, so pages about a person stay local"
+
+    ranked = sorted(usable, key=_model_strength, reverse=True)
+    if deep:
+        return ranked[0], "the question asks for analysis, so the strongest model"
+    fast = [m for m in usable if any(_has_tier_token(m, t) for t in CHEAP_TIER_TOKENS)]
+    if fast:
+        pick = max(fast, key=_model_strength)
+        return pick, "a direct lookup, so a fast model is enough"
+    return ranked[-1] if len(ranked) > 2 else ranked[0], "a direct lookup, so the quickest model"

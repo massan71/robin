@@ -65,10 +65,10 @@ class TheServedSurface(unittest.TestCase):
     }
     # tool -> parameter -> (minimum, maximum, default), with no ROBIN_DEFAULT_* set.
     DEPTH = {
-        "robin_search": {"threads": (1, 16, 4)},
-        "robin_scrape": {"content_chars": (1000, 20000, 8000), "threads": (1, 16, 4)},
+        "robin_search": {"threads": (1, 16, 10)},
+        "robin_scrape": {"content_chars": (1000, 20000, 8000), "threads": (1, 16, 10)},
         "robin_investigate": {"max_results": (10, 100, 50), "max_scrape": (3, 20, 10),
-                              "content_chars": (1000, 20000, 8000), "threads": (1, 16, 4)},
+                              "content_chars": (1000, 20000, 8000), "threads": (1, 16, 10)},
     }
 
     def setUp(self):
@@ -237,7 +237,7 @@ class RobinSearch(unittest.TestCase):
 
     def test_an_outage_never_reads_as_an_empty_dark_web(self):
         """No engine answering is engines_unreachable on search and filter, unlike no_results."""
-        outage = {"engines_answered": 0, "engines_empty": 0, "engines_failed": 16}
+        outage = {"engines_answered": 0, "engines_empty": 0, "engines_failed": len(search.SEARCH_ENGINES)}
         for stats, status in ((outage, "engines_unreachable"), ({}, "no_results")):
             with self.subTest(status):
                 deps = StubDeps()
@@ -248,7 +248,7 @@ class RobinSearch(unittest.TestCase):
                 self.assertTrue(filtered.startswith("status: " + status), filtered)
                 if status == "no_results":
                     self.assertIn("real answer", searched)
-                    self.assertIn("16 returned nothing", searched)
+                    self.assertIn("%d returned nothing" % len(search.SEARCH_ENGINES), searched)
                 else:
                     self.assertNotIn("dark web has nothing", searched)
                     self.assertIn("robin_health", searched)
@@ -286,7 +286,7 @@ class TheCoverageLine(unittest.TestCase):
                 (nine_on_three, {}, ["9 results from 3 hosts"]),
                 (results(1), {}, ["1 result from 1 host."]),
                 (results(4), {"engines_answered": 9},
-                 ["9 of 16 engines answered", "4 results from 4 hosts"])):
+                 ["9 of %d engines answered" % len(search.SEARCH_ENGINES), "4 results from 4 hosts"])):
             with self.subTest(lines):
                 deps = StubDeps()
                 deps.search_fn = lambda query, threads, found=found, stats=stats: \
@@ -303,7 +303,8 @@ class TheCoverageLine(unittest.TestCase):
             server = mcp_server.build_server(test_cfg(), tor_probe=lambda: True,
                                              model_choices_fn=lambda cfg: [])
             body = search_reply(server)
-        self.assertIn("1 of 16 engines answered (15 returned nothing)", body)
+        n = len(search.SEARCH_ENGINES)
+        self.assertIn("1 of %d engines answered (%d returned nothing)" % (n, n - 1), body)
         self.assertIn("%d results from %d hosts" % (len(good), len(good)), body)
         self.assertIn("5 dropped as child sexual abuse material", body)
         for title in ABUSE_TITLES:
@@ -560,7 +561,7 @@ class RobinFilter(unittest.TestCase):
                 for phrase in ("status: unfiltered", "judged nothing and dropped nothing",
                                "Run the filter pass yourself now, before you scrape",
                                "go through all 12 results", "Dark Web Search Result Analyst",
-                               "up to 12 results", "scrape every id you kept"):
+                               "up to 12 indices", "scrape every id you kept"):
                     self.assertIn(phrase, body)
                 self.assertNotIn("{limit}", body)
                 self.assertEqual(len(result_ids(body)), 12)
@@ -966,7 +967,7 @@ class TheReportBriefing(unittest.TestCase):
         for preset in PRESET_KEYS + [""]:
             with self.subTest(preset):
                 footer = mcp_server._report_footer(preset)
-                for phrase in ("pivot the investigation", "5 words or fewer",
+                for phrase in ("pivot the investigation", "1 to 4 words",
                                "between 1 and %d queries" % ui_count,
                                "`pivots` argument of `robin_save_investigation`"):
                     self.assertIn(phrase, footer)

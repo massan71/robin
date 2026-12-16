@@ -269,3 +269,47 @@ class SearchEngineTimeouts(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FormTokenEngines(unittest.TestCase):
+    """An engine flagged form_token gets its search form's hidden fields, read from its homepage."""
+
+    ENGINE = next(e for e in search.SEARCH_ENGINES if e.get("form_token"))
+    RESULT = ("http://resultwtdrbcqbp5x2mjblg4rmm3ahlqwvcbvbimgvmqsbzuhq3iqd.onion/", "Ransomware leak site")
+
+    def setUp(self):
+        record_sessions(self)
+        search._form_token_cache.clear()
+        self.addCleanup(search._form_token_cache.clear)
+        parsed = urlparse(self.ENGINE["url"])
+        self.home = "%s://%s/" % (parsed.scheme, parsed.netloc)
+        self.plain = self.ENGINE["url"].format(query="acme")
+
+    def homepage(self, hidden):
+        inputs = "".join('<input type="hidden" name="%s" value="%s">' % kv for kv in hidden)
+        return FakeResponse(body='<form action="%s" method="get"><input name="q">%s</form>'
+                            % (urlparse(self.ENGINE["url"]).path, inputs))
+
+    def test_the_token_is_added_and_reused(self):
+        RecordingSession.routes[self.home] = self.homepage([("105434", "6ce45f")])
+        RecordingSession.routes[self.plain + "&105434=6ce45f"] = FakeResponse(body=engine_page([self.RESULT]))
+        for _ in range(2):
+            record = search.fetch_search_results_detailed(self.ENGINE["url"], "acme")
+            self.assertEqual((record["status"], record["results"]), (search.ENGINE_OK, 1))
+        homepage_reads = [c for c in RecordingSession.calls if c["url"] == self.home]
+        self.assertEqual(len(homepage_reads), 1)
+
+    def test_an_unreadable_homepage_still_runs_the_search(self):
+        RecordingSession.routes[self.plain] = FakeResponse(body=engine_page([self.RESULT]))
+        record = search.fetch_search_results_detailed(self.ENGINE["url"], "acme")
+        self.assertEqual((record["status"], record["results"]), (search.ENGINE_OK, 1))
+
+    def test_a_hostile_homepage_cannot_stuff_the_query(self):
+        flood = [("f%d" % i, "v") for i in range(50)] + [("long", "x" * 5000)]
+        RecordingSession.routes[self.home] = self.homepage(flood)
+        RecordingSession.reset(routes=RecordingSession.routes,
+                               default_response=FakeResponse(body=engine_page([])))
+        search.fetch_search_results_detailed(self.ENGINE["url"], "acme")
+        searched = [c["url"] for c in RecordingSession.calls if c["url"] != self.home][0]
+        self.assertLessEqual(searched.count("&f"), search._FORM_TOKEN_MAX_FIELDS)
+        self.assertNotIn("x" * 200, searched)

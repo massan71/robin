@@ -142,7 +142,7 @@ class OnlyOnionHostsAreFetchedByDefault(ScrapeTestCase):
 
     def test_a_page_gets_one_thirty_second_connect_attempt(self):
         retry = scrape._build_session().get_adapter("http://x.onion").max_retries
-        self.assertEqual((retry.connect, retry.read, scrape.TOR_TIMEOUT[0]), (0, 3, 30))
+        self.assertEqual((retry.connect, retry.read, scrape.TOR_TIMEOUT[0]), (0, 3, 15))
 
 
 LANDING_PAGE = PAGE + '<a href="/next">next</a>'

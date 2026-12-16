@@ -10,6 +10,13 @@
    <a href="#installation">Installation</a> &bull; <a href="#robin-as-mcp">Robin as MCP</a> &bull; <a href="TROUBLESHOOTING.md">Troubleshooting</a> &bull; <a href="CONTRIBUTING.md">Contributing</a> &bull; <a href="#acknowledgements">Acknowledgements</a><br><br>
 </div>
 
+> **About this fork.** This is [Robin](https://github.com/apurvsinghgautam/robin) by Apurv Singh Gautam with two additions:
+>
+> - **A native macOS app** (`RobinMac/`): runs Tor and Robin in the background and shows Robin in its own window, with API keys in the Keychain. See [RobinMac/README.md](RobinMac/README.md).
+> - **AI-planned, on-subject searches**: ask in plain language. The AI turns the question into several keyword searches, reviews the results and searches again when needed. It drops pages that never name your subject, checks a ransomware victim tracker, and compares the dark web claims with public news. Reports open with a direct answer and add *Dark Web vs Public Reports* and *Connections* sections. The research domain and the model can both be chosen automatically.
+>
+> Also: all search engines are queried at once with a 25 s deadline, results are ranked before the cap, Ollama API keys (Ollama Cloud) are supported, and the engine list is refreshed.
+
 ![Demo](.github/assets/screen-ui.png)
 
 

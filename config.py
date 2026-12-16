@@ -29,7 +29,9 @@ DEFAULT_PRESET = "threat_intel"
 DEFAULT_MAX_RESULTS = 50
 DEFAULT_MAX_SCRAPE = 10
 DEFAULT_CONTENT_CHARS = 8000
-DEFAULT_THREADS = 4
+# Scrape workers. Matches DEFAULT_MAX_SCRAPE, so a default run fetches every
+# page at once instead of in waves behind the slowest pages.
+DEFAULT_THREADS = 10
 
 # The range each depth setting accepts, shared by the web UI's sliders and the
 # MCP server's tool parameters. A ROBIN_DEFAULT_* outside its range is clamped
@@ -98,6 +100,9 @@ class RobinConfig:
 	openrouter_api_key: Optional[str] = None
 	mistral_api_key: Optional[str] = None
 	ollama_num_ctx: int = DEFAULT_OLLAMA_NUM_CTX
+	# Bearer token for an Ollama server that requires one (Ollama Cloud, or a
+	# local server behind an authenticating proxy).
+	ollama_api_key: Optional[str] = None
 	llama_cpp_base_url: Optional[str] = None
 	custom_api_base_url: Optional[str] = None
 	custom_api_key: Optional[str] = None
@@ -140,6 +145,7 @@ class RobinConfig:
 				"OPENROUTER_BASE_URL", DEFAULT_OPENROUTER_BASE_URL, env=env),
 			openrouter_api_key=_clean_env("OPENROUTER_API_KEY", env=env),
 			mistral_api_key=_clean_env("MISTRAL_API_KEY", env=env),
+			ollama_api_key=_clean_env("OLLAMA_API_KEY", env=env),
 			ollama_num_ctx=_clean_int("OLLAMA_NUM_CTX", DEFAULT_OLLAMA_NUM_CTX, env=env),
 			llama_cpp_base_url=_clean_env("LLAMA_CPP_BASE_URL", env=env),
 			custom_api_base_url=_clean_env("CUSTOM_API_BASE_URL", env=env),
@@ -174,7 +180,8 @@ def redact_secrets(text, cfg: Optional[RobinConfig] = None) -> str:
 	cfg = cfg if cfg is not None else _env_config
 	out = str(text)
 	for value in (cfg.openai_api_key, cfg.anthropic_api_key, cfg.google_api_key,
-	              cfg.mistral_api_key, cfg.openrouter_api_key, cfg.custom_api_key):
+	              cfg.mistral_api_key, cfg.openrouter_api_key, cfg.custom_api_key,
+	              cfg.ollama_api_key):
 		if value and len(value) >= 8:
 			out = out.replace(value, "***")
 	return out

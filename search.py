@@ -1,8 +1,9 @@
+import unicodedata
 import requests
-import random, re
+import random, re, threading, time
 from urllib.parse import urlparse, parse_qs, parse_qsl, urlencode, unquote, quote_plus
 from bs4 import BeautifulSoup
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -25,30 +26,58 @@ USER_AGENTS = [
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36 Edg/135.0.3179.54"
 ]
 
+# Checked with real searches over Tor on 2026-12-16: every engine here returned
+# parsed .onion result links for unrelated queries.
+#
+# "form_token": the engine refuses a search that lacks the hidden field its own
+# search form carries (Ahmia's anti-bot token) and answers with its homepage.
+# fetch_search_results_detailed reads that field from the homepage first.
 SEARCH_ENGINES = [
-    {"name": "Ahmia", "url": "http://juhanurmihxlp77nkq76byazcldy2hlmovfu2epvl5ankdibsot4csyd.onion/search/?q={query}"},
+    {"name": "Ahmia", "url": "http://juhanurmihxlp77nkq76byazcldy2hlmovfu2epvl5ankdibsot4csyd.onion/search/?q={query}",
+     "form_token": True},
     {"name": "OnionLand", "url": "http://3bbad7fauom4d6sgppalyqddsqbf5u5p56b5k5uk2zxsy3d6ey2jobad.onion/search?q={query}"},
-    {"name": "Torgle", "url": "http://iy3544gmoeclh5de6gez2256v6pjh4omhpqdh2wpeeppjtvqmjhkfwad.onion/torgle/?query={query}"},
     {"name": "Amnesia", "url": "http://amnesia7u5odx5xbwtpnqk3edybgud5bmiagu75bnqx2crntw5kry7ad.onion/search?query={query}"},
-    {"name": "Kaizer", "url": "http://kaizerwfvp5gxu6cppibp7jhcqptavq3iqef66wbxenh6a2fklibdvid.onion/search?q={query}"},
-    {"name": "Anima", "url": "http://anima4ffe27xmakwnseih3ic2y7y3l6e7fucwk4oerdn4odf7k74tbid.onion/search?q={query}"},
-    {"name": "Tornado", "url": "http://tornadoxn3viscgz647shlysdy7ea5zqzwda7hierekeuokh5eh5b3qd.onion/search?q={query}"},
     {"name": "TorNet", "url": "http://tornetupfu7gcgidt33ftnungxzyfq2pygui5qdoyss34xbgx2qruzid.onion/search?q={query}"},
-    {"name": "Torland", "url": "http://torlbmqwtudkorme6prgfpmsnile7ug2zm4u3ejpcncxuhpu4k2j4kyd.onion/index.php?a=search&q={query}"},
     {"name": "Find Tor", "url": "http://findtorroveq5wdnipkaojfpqulxnkhblymc7aramjzajcvpptd4rjqd.onion/search?q={query}"},
-    {"name": "Excavator", "url": "http://2fd6cemt4gmccflhm6imvdfvli3nf7zn6rfrwpsy7uhxrgbypvwf5fad.onion/search?query={query}"},
     {"name": "Onionway", "url": "http://oniwayzz74cv2puhsgx4dpjwieww4wdphsydqvf5q7eyz4myjvyw26ad.onion/search.php?s={query}"},
     {"name": "Tor66", "url": "http://tor66sewebgixwhcqfnp5inzp5x5uohhdy3kvtnyfxc2e5mxiuh34iid.onion/search?q={query}"},
-    {"name": "OSS", "url": "http://3fzh7yuupdfyjhwt3ugzqqof6ulbcl27ecev33knxe3u7goi3vfn2qqd.onion/oss/index.php?search={query}"},
-    {"name": "Torgol", "url": "http://torgolnpeouim56dykfob6jh5r2ps2j73enc42s2um4ufob3ny4fcdyd.onion/?q={query}"},
+    # Torgol moved its results from /?q= (now the landing page) to /search.
+    {"name": "Torgol", "url": "http://torgolnpeouim56dykfob6jh5r2ps2j73enc42s2um4ufob3ny4fcdyd.onion/search?q={query}"},
     {"name": "The Deep Searches", "url": "http://searchgf7gdtauh7bhnbyed4ivxqmuoat3nm6zfrg3ymkq6mtnpye3ad.onion/search?q={query}"},
+    {"name": "Torch", "url": "http://torchdeedp3i2jigzjdmfpn5ttjhthh5wbmda2rr3jvqjg5p77c54dqd.onion/search?query={query}&action=search"},
+    {"name": "Tordex", "url": "http://tordexpmg4xy32rfp4ovnz7zq5ujoejwq2u26uxxtkscgo5u3losmeid.onion/search?query={query}"},
+    {"name": "Not Evil", "url": "http://notevil2ebbr5xjww6nryjta7bycbriyi2vh7an3wcuovlznvobykmad.onion/search?search={query}"},
 ]
+
+# Dropped on 2026-12-16 after failing every attempt on fresh circuits. Restore
+# an entry above if it comes back.
+#   Offline ("Host unreachable": no onion descriptor published):
+#     Torgle  http://iy3544gmoeclh5de6gez2256v6pjh4omhpqdh2wpeeppjtvqmjhkfwad.onion/torgle/?query={query}
+#     Kaizer  http://kaizerwfvp5gxu6cppibp7jhcqptavq3iqef66wbxenh6a2fklibdvid.onion/search?q={query}
+#     Anima   http://anima4ffe27xmakwnseih3ic2y7y3l6e7fucwk4oerdn4odf7k74tbid.onion/search?q={query}
+#     Tornado http://tornadoxn3viscgz647shlysdy7ea5zqzwda7hierekeuokh5eh5b3qd.onion/search?q={query}
+#     OSS     http://3fzh7yuupdfyjhwt3ugzqqof6ulbcl27ecev33knxe3u7goi3vfn2qqd.onion/oss/index.php?search={query}
+#   Not answering (descriptor found, connection always times out):
+#     Torland http://torlbmqwtudkorme6prgfpmsnile7ug2zm4u3ejpcncxuhpu4k2j4kyd.onion/index.php?a=search&q={query}
+#   Unusable: every result is an opaque /out/<token> redirect, so no target
+#   .onion can be read, and its results page carries abuse-material ads.
+#     Excavator http://2fd6cemt4gmccflhm6imvdfvli3nf7zn6rfrwpsy7uhxrgbypvwf5fad.onion/search?query={query}
 
 DEFAULT_SEARCH_ENGINES = [e["url"] for e in SEARCH_ENGINES]
 
 # Connect and read timeouts. A slow engine can need most of 30 seconds to
 # connect, and one that has not answered by then will not answer a retry.
 ENGINE_TIMEOUT = (30, 40)
+
+# Every engine is queried at once: each is a separate onion service, and with
+# fewer workers than engines a dead one holds a worker for its whole timeout
+# while live ones queue behind it (measured: 176 s with 4 workers, 16 engines).
+ENGINE_WORKERS_MAX = 48
+
+# Live engines answer in well under 5 s over Tor. A search stops waiting at
+# this point and reports the stragglers as failed, rather than letting one
+# hung engine (one took 126 s) set the pace of every search.
+SEARCH_DEADLINE = 25
 
 
 def get_tor_session():
@@ -161,6 +190,68 @@ def _engine_record(endpoint, status, links=None, http_status=None, error=""):
             "http_status": http_status, "error": error, "links": links}
 
 
+_FORM_TOKEN_ENDPOINTS = {e["url"] for e in SEARCH_ENGINES if e.get("form_token")}
+
+# How long a form token read from an engine's homepage is reused. Ahmia's
+# changes rarely; re-reading it on every query would double the requests.
+FORM_TOKEN_TTL_SECONDS = 600
+# Only a few short hidden fields are expected. These caps keep a hostile
+# homepage from stuffing the query string.
+_FORM_TOKEN_MAX_FIELDS = 5
+_FORM_TOKEN_MAX_CHARS = 128
+_form_token_cache = {}
+_form_token_lock = threading.Lock()
+
+
+def _form_token_params(session, url, headers):
+    """The hidden fields of an engine's search form, read from its homepage.
+
+    Returns a list of (name, value) pairs, or [] when there are none or the
+    homepage cannot be read: the search then goes out without them.
+    """
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    now = time.monotonic()
+    with _form_token_lock:
+        cached = _form_token_cache.get(host)
+        if cached and now - cached[0] < FORM_TOKEN_TTL_SECONDS:
+            return cached[1]
+
+    home = "{}://{}/".format(parsed.scheme, parsed.netloc)
+    try:
+        response, _ = get_over_tor(session, home, allow_clearweb=False,
+                                   headers=headers, timeout=ENGINE_TIMEOUT)
+    except Exception:
+        # No token is not fatal: the search itself still goes out and its
+        # own outcome is what the engine record reports.
+        return []
+    try:
+        if response.status_code != 200:
+            return []
+        html = decode_capped(response, read_capped(response, SEARCH_PAGE_MAX_BYTES))
+    except Exception:
+        return []
+    finally:
+        response.close()
+
+    search_path = parsed.path.rstrip("/")
+    fields = []
+    for form in BeautifulSoup(html, "html.parser").find_all("form"):
+        action = urlparse(form.get("action") or "").path.rstrip("/")
+        if action and action != search_path:
+            continue
+        for field in form.find_all("input", type="hidden"):
+            name, value = field.get("name") or "", field.get("value") or ""
+            if name and len(name) <= _FORM_TOKEN_MAX_CHARS and len(value) <= _FORM_TOKEN_MAX_CHARS:
+                fields.append((name, value))
+        break
+    fields = fields[:_FORM_TOKEN_MAX_FIELDS]
+    if fields:
+        with _form_token_lock:
+            _form_token_cache[host] = (now, fields)
+    return fields
+
+
 def fetch_search_results_detailed(endpoint, query):
     """Query one engine and return a record of what came back.
 
@@ -172,6 +263,10 @@ def fetch_search_results_detailed(endpoint, query):
     session = get_tor_session()
 
     try:
+        if endpoint in _FORM_TOKEN_ENDPOINTS:
+            token = _form_token_params(session, url, headers)
+            if token:
+                url += ("&" if "?" in url else "?") + urlencode(token)
         # Engines are onion services and nothing opts them into clearweb, so a
         # redirect off the onion space is refused (RedirectRefused lands in
         # the except below). An engine that moved to another onion is followed.
@@ -310,6 +405,133 @@ def _deduplicate(results):
     return unique_results
 
 
+# Words that say nothing about what a result is about.
+_STOPWORDS = {
+    "the", "and", "for", "with", "from", "that", "this", "are", "was", "were",
+    "has", "have", "not", "but", "you", "your", "our", "its", "all", "any",
+    "can", "will", "about", "into", "over", "how", "what", "who", "why",
+    "onion", "http", "https", "www", "html", "php", "index", "search",
+}
+
+
+# Words that say what kind of page is wanted, not whose. Half the dark web
+# calls itself a "leak", so a title with only these words matches nothing in
+# particular: they count a quarter as much as a name.
+_GENERIC_TERMS = {
+    "leak", "leaks", "leaked", "dump", "dumps", "breach", "breaches", "breached",
+    "data", "database", "databases", "credentials", "creds", "passwords", "password",
+    "hacked", "hack", "combolist", "combo", "sale", "sell", "selling", "forum", "forums",
+    "market", "shop", "victims", "victim", "files", "accounts", "info", "information",
+    "com", "net", "org", "example", "investigation", "news", "new", "latest", "recent",
+}
+_GENERIC_WEIGHT = 0.25
+
+
+def _coverage(terms, words):
+    """The weighted share of a query's terms a result contains."""
+    if not terms:
+        return 0.0
+    weights = [(_GENERIC_WEIGHT if t in _GENERIC_TERMS else 1.0) for t in terms]
+    return sum(w for t, w in zip(terms, weights) if _term_in(t, words)) / sum(weights)
+
+
+def _terms(text):
+    """Lowercase words of three or more characters, minus stopwords."""
+    # Accents folded first, so "Nestlé" and "nestle" are the same word.
+    folded = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode()
+    return [w for w in re.findall(r"[a-z0-9]+", folded.lower())
+            if len(w) >= 3 and w not in _STOPWORDS]
+
+
+def _term_in(term, words):
+    """A crude stem match: "leaks", "leaked" and "leak" all match "leak"."""
+    stem = term[:5] if len(term) > 5 else term
+    return any(w.startswith(stem) for w in words)
+
+
+def _rank_results(results, query):
+    """Merge duplicates and order the results most relevant first.
+
+    A result scores for the query words in its title and address (most), for
+    each extra engine that returned it (independent engines agreeing on a page
+    is a strong signal), and for a high place in an engine's own list. Ties keep
+    engine order. Input items carry `_engine` and `_pos`; output items do not.
+    This runs before the user's result cap, so the cap keeps the best results
+    rather than those of whichever engines answered first.
+    """
+    queries = [query] if isinstance(query, str) else list(query)
+    term_sets = [list(dict.fromkeys(_terms(q))) for q in queries]
+    term_sets = [t for t in term_sets if t] or [[]]
+    groups = {}
+    for item in results:
+        link = item.get("link") or ""
+        try:
+            key = _dedup_key(link)
+        except Exception:
+            key = link.rstrip("/")
+        group = groups.get(key)
+        if group is None:
+            group = groups[key] = {
+                "result": {k: v for k, v in item.items() if not k.startswith("_")},
+                "engines": set(), "best": item.get("_pos", 0), "first": len(groups),
+            }
+        group["engines"].add(item.get("_engine"))
+        group["best"] = min(group["best"], item.get("_pos", 0))
+
+    def score(group):
+        result = group["result"]
+        words = _terms(result.get("title", "") + " " + unquote(urlparse(result.get("link", "")).path))
+        coverage = max(_coverage(terms, words) for terms in term_sets)
+        agreement = min(len(group["engines"]) - 1, 3)
+        position = 1.0 / (1 + group["best"] / 5)
+        return 3.0 * coverage + 1.0 * agreement + 0.5 * position
+
+    ranked = sorted(groups.values(), key=lambda g: (-score(g), g["first"]))
+    return [g["result"] for g in ranked]
+
+
+def subject_terms(queries):
+    """The name every query shares: what the question is about.
+
+    "nestle leak", "nestle breach", "nestle.com" -> ["nestle"]. Generic words
+    (leak, dump, forum) never count. A topic question whose queries share no
+    name ("carding shop", "cvv dumps") has no subject and returns [].
+    """
+    queries = [q for q in queries if q]
+    if not queries:
+        return []
+    per_query = [set(t for t in _terms(q) if t not in _GENERIC_TERMS and not t.isdigit())
+                 for q in queries]
+    counts = {}
+    for terms in per_query:
+        for term in terms:
+            counts[term] = counts.get(term, 0) + 1
+    # Shared by at least half the queries (all of them when there are two).
+    need = max(1, (len(queries) + 1) // 2) if len(queries) > 2 else len(queries)
+    return sorted(t for t, n in counts.items() if n >= need)
+
+
+def mentions_subject(text, terms):
+    """Whether `text` names any subject term (a 5-letter stem is enough)."""
+    if not terms:
+        return True
+    words = set(_terms(text))
+    return any(_term_in(t, words) for t in terms)
+
+
+def merge_result_lists(result_lists, queries, per_host_limit=None):
+    """Several finished searches as one ranked list (the AI's second round).
+
+    A page found by more than one round counts as found by more than one
+    engine: the rounds searched differently and agreed on it.
+    """
+    tagged = [dict(result, _engine="round%d" % n, _pos=pos)
+              for n, results in enumerate(result_lists)
+              for pos, result in enumerate(results)]
+    limit = MAX_RESULTS_PER_HOST if per_host_limit is None else per_host_limit
+    return _cap_per_host(_rank_results(tagged, queries), limit)
+
+
 def _cap_per_host(results, per_host_limit):
     """Keep at most `per_host_limit` results per host, in the order given.
 
@@ -339,34 +561,82 @@ def encode_query(refined_query):
     return quote_plus(refined_query or "")
 
 
-def get_search_results_detailed(refined_query, max_workers=5, per_host_limit=None):
+def _merge_engine_records(endpoint, records):
+    """One engine's record across several queries: it answered if any did."""
+    links = [dict(link, _pos=pos) for record in records for pos, link in enumerate(record["links"])]
+    statuses = [record["status"] for record in records]
+    status = (ENGINE_OK if ENGINE_OK in statuses
+              else ENGINE_EMPTY if ENGINE_EMPTY in statuses else ENGINE_FAILED)
+    http_status = next((r["http_status"] for r in records if r.get("http_status")), None)
+    error = "" if status != ENGINE_FAILED else next((r["error"] for r in records if r["error"]), "")
+    return _engine_record(endpoint, status, links, http_status=http_status, error=error)
+
+
+def get_search_results_detailed(refined_query, max_workers=5, per_host_limit=None,
+                                deadline=None):
     """The results, plus what the engines did to produce them.
 
+    `refined_query` is one query or a list of them (the AI's search plan): every
+    query goes to every engine at once, and the results are merged, so several
+    phrasings cost no more time than one.
+
     Returns ``{"results": [...], "stats": {...}}``. The stats separate a thin
-    search from a broken one and count what each filter removed.
+    search from a broken one and count what each filter removed, with one
+    record per engine whatever the number of queries. Results come most
+    relevant first (see `_rank_results`), so a caller that keeps only the first
+    N keeps the best N.
+
+    `max_workers` is a floor, not a cap, and the search returns after
+    `deadline` seconds (default SEARCH_DEADLINE) with whatever has answered.
     """
+    queries = [refined_query] if isinstance(refined_query, str) else [q for q in refined_query if q]
+    if not queries:
+        queries = [""]
     limit = MAX_RESULTS_PER_HOST if per_host_limit is None else per_host_limit
-    query = encode_query(refined_query)
+    deadline = SEARCH_DEADLINE if deadline is None else deadline
     order = {endpoint: index for index, endpoint in enumerate(DEFAULT_SEARCH_ENGINES)}
-    records = []
-    raw = []
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = {executor.submit(fetch_search_results_detailed, endpoint, query): endpoint
-                   for endpoint in DEFAULT_SEARCH_ENGINES}
-        for future in as_completed(futures):
-            endpoint = futures[future]
+    tasks = [(endpoint, qi) for endpoint in DEFAULT_SEARCH_ENGINES for qi in range(len(queries))]
+    workers = max(1, min(max(int(max_workers), len(tasks)), ENGINE_WORKERS_MAX))
+    per_engine = {endpoint: [None] * len(queries) for endpoint in DEFAULT_SEARCH_ENGINES}
+    # Not a `with` block: leaving one waits for every worker, which is exactly
+    # the hung engine the deadline exists to stop waiting for. Stragglers end
+    # on their own timeout in the background; their results are dropped.
+    executor = ThreadPoolExecutor(max_workers=workers)
+    try:
+        futures = {executor.submit(fetch_search_results_detailed, endpoint,
+                                   encode_query(queries[qi])): (endpoint, qi)
+                   for endpoint, qi in tasks}
+        done, pending = wait(futures, timeout=deadline)
+        for future in done:
+            endpoint, qi = futures[future]
             try:
                 record = future.result()
             except Exception as exc:  # A worker that died is a failed engine.
                 record = _engine_record(endpoint, ENGINE_FAILED, error=str(exc)[:200])
-            records.append((order.get(endpoint, len(order)), record))
-            raw.extend(record["links"])
+            per_engine[endpoint][qi] = record
+        for future in pending:
+            future.cancel()
+            endpoint, qi = futures[future]
+            per_engine[endpoint][qi] = _engine_record(
+                endpoint, ENGINE_FAILED, error="no answer within {} s".format(deadline))
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+
+    # In engine order, each link tagged with its engine and its place in that
+    # engine's list, so ranking does not depend on which engine finished first.
+    records = []
+    for endpoint in sorted(per_engine, key=lambda e: order.get(e, len(order))):
+        got = [r for r in per_engine[endpoint] if r is not None]
+        record = got[0] if len(got) == 1 else _merge_engine_records(endpoint, got)
+        records.append((order.get(endpoint, len(order)), record))
+    raw = [dict(link, _engine=record["engine"], _pos=link.get("_pos", pos))
+           for _, record in records for pos, link in enumerate(record["links"])]
 
     clean = [dict(result, title=_trim_title(result["title"]))
              for result in raw if not is_abuse_material(result)]
-    deduped = _deduplicate(clean)
+    deduped = _rank_results(clean, queries)
     kept = _cap_per_host(deduped, limit)
-    engines = [record for _, record in sorted(records, key=lambda pair: pair[0])]
+    engines = [record for _, record in records]
 
     def count(status):
         return sum(1 for record in engines if record["status"] == status)

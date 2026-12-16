@@ -129,7 +129,8 @@ class TheStatuses(unittest.TestCase):
                                              model_choices_fn=lambda cfg: [])
             body = investigate(server, sampling_client("acme breach dump"))
         self.assertTrue(body.startswith("status: engines_unreachable"), body)
-        for phrase in ("16 of 16 failed", "not an empty dark web", "robin_health"):
+        n = len(search.SEARCH_ENGINES)
+        for phrase in ("%d of %d failed" % (n, n), "not an empty dark web", "robin_health"):
             self.assertIn(phrase, body)
 
     def test_every_pipeline_status_is_allowed_through(self):

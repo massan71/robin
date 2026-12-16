@@ -22,8 +22,8 @@ RESULTS = [
     for i in range(1, 9)
 ]
 
-SCRAPED = {"http://abcdefghij234561.onion/t": "page one body",
-           "http://abcdefghij234562.onion/t": "page two body"}
+SCRAPED = {"http://abcdefghij234561.onion/t": "acme page one body",
+           "http://abcdefghij234562.onion/t": "acme page two body"}
 
 STAGES = ["load_llm", "refine", "search", "filter", "scrape", "summarize", "pivots", "save"]
 
@@ -78,15 +78,16 @@ class PipelineTestCase(unittest.TestCase):
 
         for name, stub in (
                 ("get_llm", lambda model, cfg=None: StubLLM(model)),
-                ("refine_query", lambda llm, query: query + " dump"),
+                ("plan_query", lambda _model, query: llm.SearchPlan(queries=[query + " dump"], question=query)),
                 ("filter_results", self._filter),
                 ("generate_summary", lambda *a, **k: self.generate(*a, **k)),
-                ("suggest_pivots", lambda *a, **k: ["acme vendor leak"])):
+                ("suggest_pivots", lambda *a, **k: ["acme vendor leak"]),
+                ("review_search", lambda *a, **k: [])):
             patcher = mock.patch.object(pipeline, name, side_effect=stub)
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def _filter(self, llm, query, results, limit=20):
+    def _filter(self, llm, query, results, limit=20, question=None, focus=None):
         self.filter_calls.append({"results": list(results), "limit": limit})
         return list(self.filtered)
 
@@ -226,7 +227,7 @@ class ARunThatFails(PipelineTestCase):
     def test_every_stage_names_itself(self):
         cases = [
             ("load_llm", "load the selected LLM", "get_llm"),
-            ("refine", "refine the query", "refine_query"),
+            ("refine", "refine the query", "plan_query"),
             ("search", "search the dark web", "search_fn"),
             ("filter", "filter the search results", "filter_results"),
             ("scrape", "scrape the selected pages", "scrape_fn"),
@@ -309,7 +310,7 @@ class Saving(PipelineTestCase):
         self.assertEqual(record["preset_key"], "ransomware_malware")
         self.assertEqual(record["sources"], RESULTS[:2])
         self.assertEqual((record["results_count"], record["scraped_count"]), (8, 2))
-        self.assertNotIn("page one body", json.dumps(record))
+        self.assertNotIn("acme page one body", json.dumps(record))
 
 
 class TheSearchLayerEncodesTheQuery(unittest.TestCase):

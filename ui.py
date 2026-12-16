@@ -1,5 +1,7 @@
 
 import base64
+import html
+import os
 import streamlit as st
 import model_registry
 from contextlib import ExitStack
@@ -12,15 +14,18 @@ from llm_utils import (
     BufferedStreamingHandler,
     default_model,
     get_model_choices,
+    local_models,
+    suggest_model,
     get_model_display_names,
     resolve_model_config,
 )
 from llm import get_llm, answer_followup, build_followup_context
 # The investigation lives in pipeline.py, which the MCP server calls too. This
 # page supplies the widgets, the spinners and the panels.
-from pipeline import PipelineError, followup_model, run_investigation
+from pipeline import PRESET_AUTO, PipelineError, followup_model, run_investigation
 from prompts import PRESETS, PRESET_PROMPTS
 from store import load_investigations
+from sources import subject_sources
 from langchain_core.messages import HumanMessage, AIMessage
 from config import DEPTH_LIMITS, RobinConfig
 from health import check_llm_health, check_search_engines, check_tor_proxy
@@ -199,13 +204,21 @@ if not model_options:
         )
     st.stop()
 
+# "Auto" picks a model per question (see llm_utils.suggest_model). Offered
+# only when there is a choice to make.
+MODEL_AUTO = "__auto__"
+_picker_options = ([MODEL_AUTO] + model_options) if len(model_options) > 1 else model_options
 model = st.sidebar.selectbox(
     "Select LLM Model",
-    model_options,
-    format_func=lambda m: model_display_names.get(m, m),
-    index=default_model_index,
+    _picker_options,
+    format_func=lambda m: ("✨ Auto: picks a model for each question" if m == MODEL_AUTO
+                           else model_display_names.get(m, m)),
+    index=0 if _picker_options[0] == MODEL_AUTO else default_model_index,
     key="model_select",
 )
+# The model for anything that has no question to pick by (health check,
+# follow-ups on a report whose model is gone).
+concrete_model = default_model(model_options) if model == MODEL_AUTO else model
 if any(model_display_names.get(name, "").startswith("[ollama]") for name in model_options):
     st.sidebar.caption("Locally detected Ollama models are automatically added to this list.")
 
@@ -280,8 +293,10 @@ for name, value, is_cloud in _providers:
 with st.sidebar.expander("⚙️ Prompt Settings"):
     # Labels come from the preset catalog, so the sidebar and the MCP tools name
     # the four domains identically.
-    preset_options = {label: key for key, (label, _) in PRESETS.items()}
+    preset_options = {"✨ Auto: from your question": PRESET_AUTO}
+    preset_options.update({label: key for key, (label, _) in PRESETS.items()})
     preset_placeholders = {
+        PRESET_AUTO: "e.g. Only pages from the last year. Name the sellers.",
         "threat_intel": "e.g. Pay extra attention to cryptocurrency wallet addresses and exchange names.",
         "ransomware_malware": "e.g. Highlight any references to double-extortion tactics or known ransomware-as-a-service affiliates.",
         "personal_identity": "e.g. Flag any passport or government ID numbers and note which country they appear to be from.",
@@ -291,14 +306,18 @@ with st.sidebar.expander("⚙️ Prompt Settings"):
     selected_preset_label = st.selectbox(
         "Research Domain",
         list(preset_options.keys()),
+        # Auto unless the .env names a domain.
         index=(_preset_keys.index(_env_cfg.default_preset)
-               if _env_cfg.default_preset in _preset_keys else 0),
+               if _env_cfg.default_preset in _preset_keys
+               and os.getenv("ROBIN_DEFAULT_PRESET") else 0),
         key="preset_select",
     )
     selected_preset = preset_options[selected_preset_label]
     st.text_area(
         "System Prompt",
-        value=PRESET_PROMPTS[selected_preset].strip(),
+        value=(PRESET_PROMPTS[selected_preset].strip() if selected_preset in PRESET_PROMPTS
+               else "Robin reads your question and picks the research domain that fits, "
+                    "then uses that domain's prompt. The choice is shown in Notes after a run."),
         height=200,
         disabled=True,
         key="system_prompt_display",
@@ -315,8 +334,8 @@ st.sidebar.subheader("Health Checks")
 
 if st.sidebar.button("🔌 Check LLM Connection", use_container_width=True):
     with st.sidebar:
-        with st.spinner(f"Testing {model}..."):
-            result = check_llm_health(model, _robin_cfg)
+        with st.spinner(f"Testing {concrete_model}..."):
+            result = check_llm_health(concrete_model, _robin_cfg)
         if result["status"] == "up":
             st.sidebar.success(
                 f"✅ **{result['provider']}** — Connected ({result['latency_ms']}ms)"
@@ -425,8 +444,8 @@ with logo_col:
 with st.form("search_form", clear_on_submit=True):
     col_input, col_button = st.columns([10, 1])
     query = col_input.text_input(
-        "Enter Dark Web Search Query",
-        placeholder="Enter Dark Web Search Query",
+        "Ask in your own words",
+        placeholder="Ask in your own words, e.g. is acme.com's customer data for sale?",
         label_visibility="collapsed",
         key="query_input",
     )
@@ -533,7 +552,7 @@ def _render_chat_panel(inv):
                 # stores "host", which is not a model this page can build, so
                 # the follow-up runs on the sidebar's model instead.
                 f_llm = get_llm(followup_model(
-                    inv.get("model"), model,
+                    inv.get("model"), concrete_model,
                     lambda name: resolve_model_config(name, _robin_cfg) is not None,
                 ), _robin_cfg)
                 f_llm.callbacks = [BufferedStreamingHandler(ui_callback=_emit)]
@@ -556,8 +575,8 @@ def _render_chat_panel(inv):
 
 _STAGE_LABELS = {
     "load_llm": "🔄 Loading LLM...",
-    "refine": "🔄 Refining query...",
-    "search": "🔍 Searching dark web...",
+    "refine": "🧠 Understanding your question...",
+    "search": "🔍 Searching the dark web...",
     "filter": "🗂️ Filtering results...",
     "scrape": "📜 Scraping content...",
     "summarize": "✍️ Generating summary...",
@@ -593,8 +612,11 @@ class _StageIndicator:
 
 
 def _render_stat(slot, title, value) -> None:
+    # Rendered as raw HTML, and the refined query is model output that a pivot
+    # built from scraped pages can steer: escape both, so no markup gets through.
     slot.container(border=True).markdown(
-        f"<div class='colHeight'><p class='pTitle'>{title}</p><p>{value}</p></div>",
+        f"<div class='colHeight'><p class='pTitle'>{html.escape(str(title))}</p>"
+        f"<p>{html.escape(str(value))}</p></div>",
         unsafe_allow_html=True,
     )
 
@@ -664,9 +686,16 @@ if _do_run:
         if _summary_view["slot"] is not None:
             _summary_view["slot"].markdown(_summary_view["text"])
 
+    run_model, model_reason = model, ""
+    if model == MODEL_AUTO:
+        run_model, model_reason = suggest_model(model_options, query, local_models(_robin_cfg))
+        run_model = run_model or concrete_model
+        notes_placeholder.caption(f"✨ Model: {model_display_names.get(run_model, run_model)}, "
+                            f"because {model_reason}")
+
     try:
         investigation = run_investigation(
-            _robin_cfg, query, model,
+            _robin_cfg, query, run_model,
             preset=selected_preset,
             custom_instructions=custom_instructions,
             max_results=max_results,
@@ -678,6 +707,7 @@ if _do_run:
             search_fn=cached_search_results,
             scrape_fn=cached_scrape_multiple,
             preset_label=selected_preset_label,
+            extra_sources=subject_sources,
         )
     except PipelineError as e:
         _tiles.fail()
@@ -707,7 +737,20 @@ if _do_run:
             ],
         )
 
-    if investigation.status == "nothing_relevant":
+    if investigation.status == "nothing_relevant" and investigation.subject:
+        _subject = html.escape(" ".join(investigation.subject))
+        _render_no_results(
+            "Nothing on the dark web pages Robin found is about **{}**.".format(_subject),
+            [
+                "- Searched: " + ", ".join(f"`{q}`" for q in investigation.search_queries) + ".",
+                "- {} links came back; {} named it in their title, and no page Robin "
+                "opened mentions it.".format(len(investigation.results),
+                                             investigation.search_stats.get("on_subject", 0)),
+                "- That is a real answer: no current listing, leak or mention was found. "
+                "Try the company's domain or another name it goes by.",
+            ],
+        )
+    elif investigation.status == "nothing_relevant":
         _render_no_results(
             "Found {} raw links, but none of them matched this query.".format(
                 len(investigation.results)
@@ -733,8 +776,15 @@ if _do_run:
 
     with notes_placeholder.container():
         with st.expander("📋 Notes", expanded=False):
-            st.markdown(f"**Refined Query:** `{investigation.refined}`")
-            st.markdown(f"**Model:** `{model}` &nbsp;&nbsp; **Domain:** {selected_preset_label}")
+            if investigation.question:
+                st.markdown(f"**Understood as:** {html.escape(investigation.question)}")
+            st.markdown("**Searched:** " + ", ".join(
+                f"`{q}`" for q in (investigation.search_queries or [investigation.refined])))
+            if investigation.focus:
+                st.markdown(f"**Focus:** {html.escape(investigation.focus)}")
+            st.markdown(f"**Model:** `{run_model}`"
+                        + (f" *(auto: {model_reason})*" if model_reason else "")
+                        + f" &nbsp;&nbsp; **Domain:** {investigation.preset_label}")
             st.markdown(
                 f"**Results found:** {len(investigation.results)} &nbsp;&nbsp; "
                 f"**Filtered to:** {len(investigation.filtered)} &nbsp;&nbsp; "
@@ -774,9 +824,9 @@ if _do_run:
     st.session_state["active_investigation"] = {
         "query": query,
         "refined": investigation.refined,
-        "model": model,
-        "preset": selected_preset,
-        "preset_label": selected_preset_label,
+        "model": run_model,
+        "preset": investigation.preset,
+        "preset_label": investigation.preset_label,
         "sources": investigation.filtered,
         "scraped": investigation.scraped,
         "summary": investigation.summary,

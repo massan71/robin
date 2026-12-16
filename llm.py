@@ -14,7 +14,10 @@ from prompts import (
     PIVOTS_SYSTEM_PROMPT,
     PRESET_PROMPTS,
     REFINE_SYSTEM_PROMPT,
+    SEARCH_PLAN_PROMPT,
+    SEARCH_REVIEW_PROMPT,
 )
+from dataclasses import dataclass, field
 from typing import Optional
 import logging
 
@@ -114,6 +117,147 @@ def refine_query(llm, user_input):
     return refined
 
 
+# --- Plain-language questions to searches ---
+
+MAX_PLAN_QUERIES = 3
+MAX_QUERY_WORDS = 5
+# Words a person types that no page title contains.
+_FILLER_WORDS = {
+    "a", "an", "the", "is", "are", "was", "were", "be", "been", "am", "do", "does",
+    "did", "my", "our", "your", "me", "we", "i", "you", "it", "its", "of", "on",
+    "in", "at", "to", "for", "about", "with", "from", "by", "any", "some", "there",
+    "what", "which", "who", "whom", "where", "when", "why", "how", "can", "could",
+    "should", "would", "will", "please", "find", "search", "show", "tell", "look",
+    "check", "info", "information", "dark", "web", "darkweb", "and", "or", "not",
+    "if", "this", "that", "these", "those", "has", "have", "had", "get", "got",
+}
+_DOMAINS = tuple(PRESET_PROMPTS)
+
+
+@dataclass
+class SearchPlan:
+    """What one plain-language question becomes before anything is searched."""
+    queries: list = field(default_factory=list)
+    domain: Optional[str] = None
+    focus: str = ""
+    question: str = ""
+
+
+def clean_search_query(text):
+    """One keyword query an engine can match: no quotes, operators or filler
+    punctuation, at most MAX_QUERY_WORDS words. Identifiers keep their dots, @,
+    dashes and underscores."""
+    text = re.sub(r"[\"'`“”‘’«»]", " ", str(text or ""))
+    text = re.sub(r"(?i)^\s*(?:refined\s+)?(?:search\s+)?query\s*[:\-]\s*", "", text)
+    words = []
+    for raw in text.split():
+        word = raw.strip(",;:!?()[]{}<>|*")
+        if not word or word in ("AND", "OR", "NOT"):
+            continue
+        words.append(word.lower() if not _QUERY_IDENTIFIER_RE.fullmatch(word) else word)
+    return " ".join(words[:MAX_QUERY_WORDS])
+
+
+def keyword_query(user_input):
+    """The fallback when no model plans the search: the input minus filler."""
+    words = [w for w in clean_search_query(user_input).split()
+             if w.lower() not in _FILLER_WORDS or _QUERY_IDENTIFIER_RE.fullmatch(w)]
+    return " ".join(words[:MAX_QUERY_WORDS - 1]) or clean_search_query(user_input)
+
+
+def _json_from_reply(reply, opener):
+    """The first JSON value starting with `opener` in a model reply, or None."""
+    text = (reply or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\n?", "", text).rstrip("`").strip()
+    closer = "}" if opener == "{" else "]"
+    start, end = text.find(opener), text.rfind(closer)
+    if start == -1 or end <= start:
+        return None
+    try:
+        return json.loads(text[start:end + 1])
+    except ValueError:
+        return None
+
+
+def _unique_queries(candidates, exclude=()):
+    seen = {q.lower() for q in exclude}
+    out = []
+    for candidate in candidates:
+        query = clean_search_query(candidate)
+        if query and query.lower() not in seen:
+            seen.add(query.lower())
+            out.append(query)
+    return out
+
+
+def plan_query(llm, user_input):
+    """Turn what the person typed into a SearchPlan, in one model call.
+
+    Never raises for a bad reply: a model that answers with a bare query (an
+    older or smaller model ignoring the JSON format) gets that as the one
+    query, and a useless reply falls back to the input's own keywords. Every
+    identifier in the input survives into at least one query.
+    """
+    prompt_template = ChatPromptTemplate([("system", "{plan_prompt}"), ("user", "{query}")])
+    chain = prompt_template | llm | response_text
+    reply = chain.invoke({"plan_prompt": SEARCH_PLAN_PROMPT, "query": user_input})
+
+    data = _json_from_reply(reply, "{")
+    plan = SearchPlan(question=str(user_input).strip())
+    if isinstance(data, dict):
+        raw = data.get("queries")
+        plan.queries = _unique_queries(raw if isinstance(raw, list) else [raw])[:MAX_PLAN_QUERIES]
+        domain = str(data.get("domain") or "").strip()
+        plan.domain = domain if domain in _DOMAINS else None
+        plan.focus = str(data.get("focus") or "").strip()[:300]
+        plan.question = str(data.get("question") or "").strip()[:500] or plan.question
+    else:
+        first_line = response_text(reply).strip().splitlines()[0] if response_text(reply).strip() else ""
+        if first_line and len(first_line.split()) <= 8:
+            plan.queries = _unique_queries([first_line])
+
+    if not plan.queries:
+        logging.getLogger(__name__).warning("Model gave no usable search plan; searching the input's keywords.")
+        plan.queries = _unique_queries([keyword_query(user_input)]) or [str(user_input).strip()]
+
+    joined = " ".join(plan.queries).lower()
+    missing = [i for i in _QUERY_IDENTIFIER_RE.findall(str(user_input)) if i.lower() not in joined]
+    if missing:
+        plan.queries = _unique_queries([" ".join(missing)] + plan.queries)[:MAX_PLAN_QUERIES]
+    return plan
+
+
+# How many of the ranked results the review reads.
+REVIEW_RESULTS = 40
+
+
+def review_search(llm, question, searched, results, max_new=2):
+    """The AI looks at what came back and says what to search next, if anything.
+
+    Returns a list of new queries (empty when the results look sufficient, or
+    on any failure: a second round is an improvement, never a requirement).
+    """
+    if not results:
+        return []
+    system = (SEARCH_REVIEW_PROMPT
+              .replace("{question}", str(question))
+              .replace("{searched}", "; ".join(searched)))
+    try:
+        listing = _fenced_result_list(results[:REVIEW_RESULTS], truncate=True)
+        prompt_template = ChatPromptTemplate([("system", "{review_prompt}"), ("user", "{results}")])
+        chain = prompt_template | llm | response_text
+        reply = chain.invoke({"review_prompt": system, "results": listing})
+    except Exception as exc:
+        logging.warning("Search review failed: %s", exc)
+        return []
+    data = _json_from_reply(reply, "{")
+    if not isinstance(data, dict) or data.get("enough") is True:
+        return []
+    raw = data.get("queries")
+    return _unique_queries(raw if isinstance(raw, list) else [], exclude=searched)[:max_new]
+
+
 # A range lives on one line, so in "- 3\n- 9" the bullet hyphen is not read
 # as a range dash.
 _RANGE_RE = re.compile(r"(?<![\w-])(\d+)[ \t]*[-\u2013][ \t]*(\d+)(?![\w])")
@@ -162,15 +306,18 @@ def _strip_leading_label(reply):
     return tail[:cut.start()] if cut else tail
 
 
-def filter_results(llm, query, results, limit=20):
+def filter_results(llm, query, results, limit=20, question=None, focus=None):
     """Pick up to `limit` results worth scraping, most relevant first.
 
     `limit` is the caller's scrape budget, so the model ranks only what is read.
+    `question` is what the person asked in their own words (default: `query`),
+    and `focus` what the answer should concentrate on.
     """
-    return filter_results_detailed(llm, query, results, limit=limit)[0]
+    return filter_results_detailed(llm, query, results, limit=limit,
+                                   question=question, focus=focus)[0]
 
 
-def filter_results_detailed(llm, query, results, limit=20):
+def filter_results_detailed(llm, query, results, limit=20, question=None, focus=None):
     """`filter_results`, plus the model's raw reply: (selected, reply)."""
     if not results:
         return [], None
@@ -188,7 +335,9 @@ def filter_results_detailed(llm, query, results, limit=20):
     )
     chain = prompt_template | llm | response_text
     try:
-        result_indices = chain.invoke({"query": query, "results": final_str})
+        result_indices = chain.invoke({"query": query, "results": final_str,
+                                       "question": question or query,
+                                       "focus": focus or "nothing beyond the question"})
     except openai.RateLimitError as e:
         logging.warning(
             "Rate limited (%s). Truncating to web titles only with %d characters.",
@@ -197,7 +346,9 @@ def filter_results_detailed(llm, query, results, limit=20):
         # A second 429 propagates: a rate limit is a failed filter, not a
         # judgment that nothing was relevant.
         final_str = _fenced_result_list(results, truncate=True)
-        result_indices = chain.invoke({"query": query, "results": final_str})
+        result_indices = chain.invoke({"query": query, "results": final_str,
+                                       "question": question or query,
+                                       "focus": focus or "nothing beyond the question"})
 
     # Strip a leading label before parsing: in "Top 7: 3, 9, 12" the 7 belongs
     # to the label and is not a selected index.
@@ -436,7 +587,8 @@ def answer_followup(llm, question, context, history=None, preset="threat_intel",
 PIVOTS_CONTENT_CHARS = 8000
 
 
-def suggest_pivots(llm, query, content, preset="threat_intel", max_pivots=5):
+def suggest_pivots(llm, query, content, preset="threat_intel", max_pivots=5,
+                   summary="", searched=()):
     """Structured call: propose up to `max_pivots` short pivot search queries
     that would extend the investigation. Returns a list of strings (empty on
     any failure — pivots are a convenience, never block the pipeline)."""
@@ -445,12 +597,17 @@ def suggest_pivots(llm, query, content, preset="threat_intel", max_pivots=5):
     # The budget is spent inside the flattener, not sliced off afterwards,
     # so the last page's fence keeps its closing line.
     raw_content = _flatten_scraped(content, char_budget=PIVOTS_CONTENT_CHARS)
+    if summary:
+        # The report names the leads already extracted. It was written from
+        # untrusted pages, so it is fenced like them.
+        raw_content = fence_untrusted(str(summary), "investigation report") + "\n\n" + raw_content
     prompt_template = ChatPromptTemplate(
         [("system", system_prompt), ("user", "{content}")]
     )
     chain = prompt_template | llm | response_text
     try:
-        raw = chain.invoke({"query": query, "content": raw_content})
+        raw = chain.invoke({"query": query, "content": raw_content,
+                            "searched": "; ".join(searched) or "(only the investigation query)"})
     except Exception as e:
         logging.warning("Pivot suggestion call failed: %s", e)
         return []
@@ -468,8 +625,5 @@ def suggest_pivots(llm, query, content, preset="threat_intel", max_pivots=5):
         return []
     if not isinstance(pivots, list):
         return []
-    cleaned = []
-    for p in pivots:
-        if isinstance(p, str) and p.strip():
-            cleaned.append(p.strip())
-    return cleaned[:max_pivots]
+    strings = [p for p in pivots if isinstance(p, str) and p.strip()]
+    return _unique_queries(strings, exclude=[query, *searched])[:max_pivots]

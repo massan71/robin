@@ -411,6 +411,9 @@ def _scrape_next(entries, judged: bool = True) -> str:
 # What the UI appends after each prompt: the run's own data. A host already has
 # it in the reply above, so the tail is cut at these markers.
 _PROMPT_TAILS = {"INPUT:", "Search Query:", "INVESTIGATION QUERY:"}
+# What the filter prompt's question lines say when a host, not the UI, runs it.
+_FILTER_HOST_FILLS = {"question": "(the user's original question, verbatim)",
+                      "focus": "nothing beyond the question"}
 
 
 def _prompt_for_host(prompt: str, **fills: str) -> str:
@@ -1265,7 +1268,7 @@ def build_server(cfg: Optional[RobinConfig] = None,
                 "the result ids below, and your output is the robin_scrape call "
                 "you make next: scrape every id you kept, most relevant "
                 "first.\n\n{listing}\n{next}".format(
-                    count=len(entries), rules=_prompt_for_host(FILTER_SYSTEM_PROMPT, limit=str(len(entries))),
+                    count=len(entries), rules=_prompt_for_host(FILTER_SYSTEM_PROMPT, limit=str(len(entries)), **_FILTER_HOST_FILLS),
                     relevance=RELEVANCE_RULE,
                     listing=scrape.fence_untrusted(_listing(entries),
                                                    "dark web search engines"),
@@ -1734,7 +1737,8 @@ def _register_prompts(mcp: FastMCP) -> None:
     @mcp.prompt(name="robin_filter", title="Keep only on-topic results")
     def filter_prompt(query: str, limit: str = "10") -> str:
         """Robin's result selector, verbatim."""
-        return FILTER_SYSTEM_PROMPT.format(limit=limit, query=query).strip()
+        return FILTER_SYSTEM_PROMPT.format(limit=limit, query=query, question=query,
+                                           focus=_FILTER_HOST_FILLS["focus"]).strip()
 
     @mcp.prompt(name="robin_followup", title="Answer a follow-up question")
     def followup(preset: str = "threat_intel", custom_instructions: str = "") -> str:

@@ -112,8 +112,9 @@ def record_sessions(testcase, routes=None, default_response=None):
 
 def search_outcome(results, **stats):
     """What `search.get_search_results_detailed` returns, for a stubbed search."""
-    engines = {"engines_queried": 16, "engines_answered": 16 if results else 0,
-               "engines_empty": 0 if results else 16, "engines_failed": 0}
+    n = len(search.SEARCH_ENGINES)
+    engines = {"engines_queried": n, "engines_answered": n if results else 0,
+               "engines_empty": 0 if results else n, "engines_failed": 0}
     engines.update(stats)
     return {"results": list(results), "stats": engines}
 

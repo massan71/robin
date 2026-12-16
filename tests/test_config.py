@@ -58,7 +58,7 @@ class FromEnv(unittest.TestCase):
             "ollama_base_url": "http://host.docker.internal:11434",
             "openrouter_base_url": "https://openrouter.ai/api/v1", "ollama_num_ctx": 32768,
             "llama_cpp_base_url": None, "custom_api_base_url": None, "custom_api_model": None,
-            "default_threads": 4, "default_max_results": 50, "default_max_scrape": 10,
+            "default_threads": 10, "default_max_results": 50, "default_max_scrape": 10,
             "default_content_chars": 8000, "default_preset": "threat_intel",
             "default_preset_set": False, "robin_model": None, "cache_dir": None,
         }
@@ -110,7 +110,7 @@ class FromEnv(unittest.TestCase):
                 ("OLLAMA_NUM_CTX", "ollama_num_ctx", "plenty", 32768),
                 ("OLLAMA_NUM_CTX", "ollama_num_ctx", "", 32768),
                 ("OLLAMA_NUM_CTX", "ollama_num_ctx", "8192.5", 32768),
-                ("ROBIN_DEFAULT_THREADS", "default_threads", "lots", 4)):
+                ("ROBIN_DEFAULT_THREADS", "default_threads", "lots", 10)):
             with self.subTest(name=name, raw=raw):
                 self.assertEqual(getattr(from_env(**{name: raw}), field), default)
 

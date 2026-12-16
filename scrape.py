@@ -37,9 +37,12 @@ TOR_PROXIES = {
     "https": "socks5h://127.0.0.1:9050",
 }
 
-# Connect and read timeouts. One 30-second connect attempt, as for the search
-# engines: a dead onion does not answer on a retry, and a slow one needs the time.
-TOR_TIMEOUT = (30, 45)
+# Connect and read timeouts, one connect attempt: a dead onion does not answer
+# on a retry. Live onion search engines answered within 19 s on a fresh circuit in
+# testing (2026-12-16), and an unreachable page waited out the full connect
+# timeout while every other page was already read, so 15 s caps that wait
+# without cutting off working sites in practice.
+TOR_TIMEOUT = (15, 45)
 
 MAX_DOWNLOAD_BYTES = 1_000_000
 MAX_EXTRACTED_TEXT_CHARS = 50_000

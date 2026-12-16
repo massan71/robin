@@ -178,3 +178,7 @@ cython_debug/
 
 # Saved investigations are user data and test output, never source.
 investigations/
+
+# macOS app build output
+RobinMac/.build/
+RobinMac/build/

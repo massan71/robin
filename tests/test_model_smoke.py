@@ -11,12 +11,16 @@ from tests import model_smoke as smoke
 
 class InvestigationQuality(unittest.TestCase):
     def replay(self, extra_artifact="", irrelevant=""):
-        sections = preset_sections("threat_intel")
-        report = f"{sections[0]}\n{smoke.QUERY}\n{sections[1]}\n"
-        report += "\n".join(smoke.PAGES)
-        report += f"\n{sections[2]}\n{smoke.CVE} {smoke.HASH} {smoke.EMAIL}{extra_artifact}\n"
-        report += "\n".join(sections[3:])
-        answers = [smoke.QUERY, "2, 4", report, '["CVE-2026-12345 advisory"]',
+        bodies = {"## Input Query": smoke.QUERY,
+                  "## Source Links Referenced for Analysis": "\n".join(smoke.PAGES),
+                  "## Investigation Artifacts":
+                      f"{smoke.CVE} {smoke.HASH} {smoke.EMAIL}{extra_artifact}"}
+        report = "\n".join(f"{heading}\n{bodies[heading]}" if heading in bodies else heading
+                           for heading in preset_sections("threat_intel")) + "\n"
+        answers = [smoke.QUERY, '{"enough": true, "queries": []}',
+                   # The filter sees only the results that name the subject:
+                   # the two advisories, now numbered 1 and 2.
+                   "1, 2", report, '["CVE-2026-12345 advisory"]',
                    irrelevant, "No Bitcoin address is provided in the source."]
         client = FakeMessagesListChatModel(responses=[AIMessage(content=[
             {"type": "thinking", "thinking": "Consider result 1 and wallet 123"},
