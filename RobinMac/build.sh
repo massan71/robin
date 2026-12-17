@@ -2,14 +2,15 @@
 # Builds Robin.app: the SwiftUI shell plus Robin's Python source in Resources.
 #   ./build.sh                 bundles the Robin source in the folder above
 #   ROBIN_SRC=/path ./build.sh bundles another Robin checkout
+#   OUT=/path ./build.sh       writes Robin.app there instead of build/
 set -euo pipefail
 cd "$(dirname "$0")"
 
 ROOT="$PWD"
 ROBIN_SRC="${ROBIN_SRC:-$(cd "$ROOT/.." && pwd)}"
-OUT="$ROOT/build"
+OUT="${OUT:-$ROOT/build}"
 APP="$OUT/Robin.app"
-VERSION="1.0"
+VERSION="1.1.0"
 
 if [ ! -f "$ROBIN_SRC/ui.py" ]; then
   echo "Robin's source (ui.py) was not found in $ROBIN_SRC. Run build.sh from RobinMac/ inside the repo, or set ROBIN_SRC." >&2
