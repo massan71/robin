@@ -26,11 +26,10 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Robin"
 
-# Robin's source, without git metadata, tests or Docker files.
-# The UI loads its logo from .github/assets, so keep that one file.
+# Robin's source, without git metadata, tests or Docker files. The page's
+# logo is in assets/; nothing in .github is needed at runtime.
 rsync -a --delete \
-  --include /.github/ --include /.github/assets/ --include /.github/assets/robin_logo.png \
-  --exclude '/.github/**' \
+  --exclude /.github \
   --exclude /RobinMac --exclude .git --exclude tests --exclude __pycache__ \
   --exclude .env --exclude investigations --exclude Dockerfile --exclude .dockerignore \
   "$ROBIN_SRC/" "$APP/Contents/Resources/robin/"

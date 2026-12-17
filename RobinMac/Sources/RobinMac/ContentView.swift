@@ -16,7 +16,11 @@ struct ContentView: View {
                 LogView().frame(height: 220)
             }
         }
-        .background(Color.black)
+        .background(Theme.background)
+        .toolbarBackground(Theme.background, for: .windowToolbar)
+        .toolbarBackground(.visible, for: .windowToolbar)
+        .preferredColorScheme(.dark)
+        .tint(Theme.accent)
         .onChange(of: backend.wantsSettings) { _, want in
             if want { backend.wantsSettings = false; openSettings() }
         }
@@ -38,10 +42,13 @@ struct ContentView: View {
 struct StatusBadge: View {
     @EnvironmentObject var backend: Backend
     var body: some View {
-        HStack(spacing: 6) {
-            Circle().fill(color).frame(width: 8, height: 8)
-            Text(text).font(.callout).foregroundStyle(.secondary)
+        HStack(spacing: 7) {
+            Circle().fill(color).frame(width: 7, height: 7)
+                .shadow(color: color.opacity(0.9), radius: 3)
+            Text(text).font(.callout.weight(.medium)).foregroundStyle(.secondary)
         }
+        .padding(.horizontal, 4)
+        .help(help)
     }
     private var color: Color {
         switch backend.phase {
@@ -53,12 +60,22 @@ struct StatusBadge: View {
     private var text: String {
         switch backend.phase {
         case .ready:
-            let tor = backend.usingExternalTor ? "system Tor" : "Tor"
+            let tor = backend.usingExternalTor ? "System Tor" : "Tor"
             return backend.torVerified == true ? "\(tor) verified" : "\(tor) not verified"
-        case .bootstrapping(let p): return "Tor \(p)%"
+        case .bootstrapping(let p): return "Connecting to Tor · \(p)%"
         case .failed: return "Stopped"
         case .needsTools: return "Setup needed"
         default: return "Starting…"
+        }
+    }
+    private var help: String {
+        switch backend.phase {
+        case .ready where backend.torVerified == true:
+            return "Searches and page reads go through Tor, checked with the Tor Project."
+        case .ready:
+            return "Robin is running, but the Tor check did not confirm the route."
+        default:
+            return "Robin's status"
         }
     }
 }
@@ -67,51 +84,68 @@ struct StatusView: View {
     @EnvironmentObject var backend: Backend
 
     var body: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 0) {
+            Spacer(minLength: 24)
             if let logo = NSImage(named: "AppIcon") ?? NSApp.applicationIconImage {
-                Image(nsImage: logo).resizable().frame(width: 96, height: 96)
+                Image(nsImage: logo).resizable().frame(width: 104, height: 104)
+                    .shadow(color: Theme.accent.opacity(0.55), radius: 26, y: 8)
             }
-            Text("Robin").font(.largeTitle.bold())
-            Text("AI-powered dark web OSINT").foregroundStyle(.secondary)
+            Text("Robin").font(.system(size: 34, weight: .bold)).padding(.top, 14)
+            Text("AI-powered dark web OSINT").font(.title3).foregroundStyle(.secondary).padding(.top, 2)
 
             Group {
                 switch backend.phase {
                 case .idle:
-                    ProgressView()
+                    card { ProgressView().controlSize(.small) }
                 case .needsTools(let missing):
-                    needsTools(missing)
+                    card { needsTools(missing) }
                 case .installingTools:
-                    step("Installing tools with Homebrew…")
+                    card { step("Installing tools with Homebrew…") }
                 case .preparing(let msg):
-                    step(msg)
+                    card { step(msg) }
                 case .bootstrapping(let pct):
-                    VStack(spacing: 8) {
-                        ProgressView(value: Double(pct), total: 100).frame(width: 280)
-                        Text("Connecting to Tor… \(pct)%").foregroundStyle(.secondary)
+                    card {
+                        VStack(spacing: 10) {
+                            ProgressView(value: Double(pct), total: 100).frame(width: 300)
+                            Text("Connecting to Tor… \(pct)%").foregroundStyle(.secondary)
+                        }
                     }
                 case .startingRobin:
-                    step("Starting Robin…")
+                    card { step("Starting Robin…") }
                 case .ready:
                     EmptyView()
                 case .failed(let msg):
-                    VStack(spacing: 12) {
-                        Label(msg, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red).multilineTextAlignment(.center).frame(maxWidth: 460)
-                        HStack {
-                            Button("Show Log") { backend.showLog = true }
-                            Button("Try Again") { backend.retry() }.keyboardShortcut(.defaultAction)
+                    card {
+                        VStack(spacing: 14) {
+                            Label(msg, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red).multilineTextAlignment(.center).frame(maxWidth: 460)
+                            HStack {
+                                Button("Show Log") { backend.showLog = true }
+                                Button("Try Again") { backend.retry() }.keyboardShortcut(.defaultAction)
+                            }
                         }
                     }
                 }
             }
-            .padding(.top, 8)
+            .padding(.top, 28)
 
+            Spacer(minLength: 24)
             Text("For lawful investigative and educational use only.")
-                .font(.footnote).foregroundStyle(.tertiary).padding(.top, 24)
+                .font(.footnote).foregroundStyle(.tertiary).padding(.bottom, 22)
         }
-        .padding(40)
+        .padding(.horizontal, 40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .preferredColorScheme(.dark)
+        .background(
+            RadialGradient(colors: [Theme.accent.opacity(0.22), .clear],
+                           center: .top, startRadius: 0, endRadius: 560)
+        )
+    }
+
+    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .padding(.horizontal, 26).padding(.vertical, 18)
+            .background(RoundedRectangle(cornerRadius: 14).fill(Theme.surface))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.border))
     }
 
     private func step(_ text: String) -> some View {
@@ -150,10 +184,10 @@ struct LogView: View {
                             .textSelection(.enabled).id(i)
                     }
                 }
-                .padding(8)
+                .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(Color(nsColor: .textBackgroundColor).opacity(0.4))
+            .background(Theme.surface)
             .onChange(of: backend.log.count) { _, n in proxy.scrollTo(n - 1, anchor: .bottom) }
             .onAppear { proxy.scrollTo(backend.log.count - 1, anchor: .bottom) }
         }

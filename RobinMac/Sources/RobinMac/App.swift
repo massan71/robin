@@ -22,6 +22,8 @@ struct RobinApp: App {
                 .task { backend.startIfNeeded() }
         }
         .defaultSize(width: 1280, height: 860)
+        // The sidebar names Robin already; the bar holds only the status and tools.
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(after: .toolbar) {
                 Button("Reload Page") { backend.reloadToken = UUID() }

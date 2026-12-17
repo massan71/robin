@@ -37,11 +37,10 @@ def excluded_by_dockerignore(path):
 
 
 def ui_assets():
-    """Every literal path ui.py hands to st.image or st.logo."""
-    return [node.args[0].value for node in ast.walk(ast.parse(read("ui.py")))
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-            and node.func.attr in ("image", "logo") and getattr(node.func.value, "id", "") == "st"
-            and node.args and isinstance(node.args[0], ast.Constant)]
+    """Every image file ui.py names: its logo and any other picture it shows."""
+    return [node.value for node in ast.walk(ast.parse(read("ui.py")))
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and node.value.endswith((".png", ".jpg", ".jpeg", ".svg", ".webp"))]
 
 
 def mcp_mode():
@@ -58,7 +57,7 @@ class TheImage(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(excluded_by_dockerignore(path))
         assets = ui_assets()
-        self.assertTrue(assets, "found no st.image call in ui.py")
+        self.assertTrue(assets, "found no image path in ui.py")
         for path in [".env.example"] + assets:
             with self.subTest(path=path):
                 self.assertTrue((ROOT / path).is_file(), path)

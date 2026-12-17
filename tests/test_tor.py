@@ -172,7 +172,8 @@ class TorReadiness(unittest.TestCase):
         """probe_tor and the health check both want the port and the log."""
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))
-        sock.listen(1)
+        # Never accepted, so each probe waits in the backlog: room for all of them.
+        sock.listen(16)
         self.addCleanup(sock.close)
         half = self.log("[notice] Bootstrapped 50% (loading_descriptors)\n")
         done = self.log("[notice] Bootstrapped 100% (done): Done\n")

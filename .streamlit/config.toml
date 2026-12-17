@@ -1,7 +1,33 @@
 [server]
 runOnSave = true
 
+[client]
+# No deploy/rerun developer menu: Robin is an app, not a notebook.
+toolbarMode = "minimal"
+
+# Deep slate with the violet of Robin's logo. ui.py's stylesheet uses the same
+# values, and so does the Mac app's window (RobinMac/Sources/RobinMac/Theme.swift).
 [theme]
-base="dark"
-backgroundColor="#000000"
-secondaryBackgroundColor="#222222"
+base = "dark"
+primaryColor = "#7C3AED"
+backgroundColor = "#0D0F14"
+secondaryBackgroundColor = "#171A23"
+textColor = "#E6E8EE"
+linkColor = "#B9A2FB"
+linkUnderline = false
+borderColor = "#262A36"
+showWidgetBorder = true
+codeBackgroundColor = "#1C2030"
+codeTextColor = "#D4C6FD"
+font = "system-ui, -apple-system, BlinkMacSystemFont, sans-serif"
+codeFont = "ui-monospace, SFMono-Regular, Menlo, monospace"
+baseFontSize = 15
+baseRadius = "10px"
+buttonRadius = "10px"
+headingFontSizes = ["1.85rem", "1.3rem", "1.08rem", "1rem", "0.95rem", "0.9rem"]
+headingFontWeights = [700, 650, 600, 600, 600, 600]
+showSidebarBorder = true
+
+[theme.sidebar]
+backgroundColor = "#10121A"
+secondaryBackgroundColor = "#191C26"

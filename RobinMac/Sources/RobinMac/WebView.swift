@@ -19,6 +19,7 @@ struct WebView: NSViewRepresentable {
         view.uiDelegate = context.coordinator
         view.allowsBackForwardNavigationGestures = false
         view.setValue(false, forKey: "drawsBackground")   // no white flash before Streamlit paints
+        view.underPageBackgroundColor = Theme.nsBackground  // overscroll shows the page colour
         context.coordinator.lastToken = reloadToken
         context.coordinator.installRulesThenLoad(view)
         return view

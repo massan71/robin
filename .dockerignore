@@ -16,9 +16,7 @@ investigations/
 .git/
 .git
 .github/
-# The UI loads this logo at runtime (ui.py: st.image) and fails without it.
-# This line must follow the .github/ exclude above.
-!.github/assets/robin_logo.png
+# The page's logo lives in assets/, which is copied.
 
 # Bytecode and caches.
 __pycache__/

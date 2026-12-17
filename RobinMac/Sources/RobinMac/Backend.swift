@@ -390,6 +390,7 @@ final class Backend: ObservableObject {
         env["PATH"] = Paths.searchPath.joined(separator: ":")
         env["PYTHONUNBUFFERED"] = "1"
         env["STREAMLIT_BROWSER_GATHER_USAGE_STATS"] = "false"
+        env["ROBIN_MAC_APP"] = "1"   // the page then points to Settings for API keys
         env["ROBIN_INVESTIGATIONS_DIR"] = Paths.investigations.path
         env["ROBIN_CACHE_DIR"] = Paths.cache.path
         if usingExternalTor { env.removeValue(forKey: "ROBIN_TOR_LOG") }

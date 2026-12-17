@@ -157,17 +157,17 @@ class TheSidebarStartsFromTheConfiguredDefaults(unittest.TestCase):
         """Every depth slider takes its range from DEPTH_LIMITS and its value from config."""
         with open("ui.py", encoding="utf-8") as handle:
             source = handle.read()
-        expected = {"Scraping Threads": "default_threads",
-                    "Max Results to Filter": "default_max_results",
-                    "Max Pages to Scrape": "default_max_scrape",
-                    "Content per Page (characters)": "default_content_chars"}
+        expected = {"Parallel connections": "default_threads",
+                    "Results to consider": "default_max_results",
+                    "Pages to read": "default_max_scrape",
+                    "Characters read per page": "default_content_chars"}
         sliders = _widgets(source, "slider")
         self.assertEqual(set(sliders), set(expected))
         for label, field in expected.items():
             with self.subTest(slider=label):
                 self.assertIn("DEPTH_LIMITS", sliders[label])
                 self.assertIn(field, sliders[label])
-        self.assertIn("default_preset", _widgets(source, "selectbox")["Research Domain"])
+        self.assertIn("default_preset", _widgets(source, "selectbox")["Research domain"])
 
 
 PROVIDER_MODELS = {  # provider: (a model id, the client field that holds the key)

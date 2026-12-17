@@ -187,7 +187,7 @@ class _Recorder:
     def container(self):
         return _Recorder(self.log, "container")
 
-    def spinner(self, label):
+    def spinner(self, label, **_):
         return _Recorder(self.log, label)
 
 
