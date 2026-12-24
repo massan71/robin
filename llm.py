@@ -7,6 +7,7 @@ from config import RobinConfig
 from scrape import fence_overhead, fence_untrusted
 # Prompt text lives in prompts.py, so the MCP server serves the exact words
 # this module sends.
+from entities import starting_points
 from prompts import (
     FILTER_SYSTEM_PROMPT,
     FOLLOWUP_PERSONAS,
@@ -141,6 +142,9 @@ class SearchPlan:
     domain: Optional[str] = None
     focus: str = ""
     question: str = ""
+    # What the question is about, as entities.Entity items: [] for a general
+    # topic, None when nobody could tell.
+    subjects: Optional[list] = None
 
 
 def clean_search_query(text):
@@ -205,6 +209,7 @@ def plan_query(llm, user_input):
 
     data = _json_from_reply(reply, "{")
     plan = SearchPlan(question=str(user_input).strip())
+    plan.subjects = starting_points(user_input, data.get("subject") if isinstance(data, dict) else None)
     if isinstance(data, dict):
         raw = data.get("queries")
         plan.queries = _unique_queries(raw if isinstance(raw, list) else [raw])[:MAX_PLAN_QUERIES]

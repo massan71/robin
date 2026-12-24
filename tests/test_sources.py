@@ -9,6 +9,9 @@ from unittest import mock
 import llm
 import pipeline
 import sources
+from entities import DOMAIN, EMAIL, NAME, ORGANISATION, Entity
+
+NESTLE = Entity(NAME, "nestle")
 
 
 class FakeResponse:
@@ -50,24 +53,68 @@ FEED = """<rss><channel>
 class VictimTracker(unittest.TestCase):
     def test_only_claims_that_name_the_subject_newest_first(self):
         with serve(json.dumps(CLAIMS)):
-            found = sources.ransomware_victims(["nestle"], session=object())
+            found = sources.ransomware_victims(NESTLE, session=object())
         self.assertEqual([r["link"] for r in found],
                          ["http://onslaught.onion/nestle", "https://www.ransomware.live/id/x"])
         self.assertIn("Onslaught", found[0]["title"])
         self.assertIn("1.4 TB", found[0]["source_text"])
         self.assertIn("payroll", found[0]["source_text"])
 
-    def test_rate_limits_and_bad_bodies_mean_nothing(self):
-        for body, status in (("[]", 429), ("not json", 200), ('{"a": 1}', 200)):
+    def test_no_answer_is_told_apart_from_no_claim(self):
+        for body, status in (("[]", 429), ("not json", 200), ('{"a": 1}', 200), ("", 502)):
             with self.subTest(status=status, body=body), serve(body, status):
-                self.assertEqual(sources.ransomware_victims(["nestle"], session=object()), [])
-        self.assertEqual(sources.ransomware_victims([]), [])
+                with self.assertRaises(sources.LookupFailed):
+                    sources.ransomware_victims(NESTLE, session=object())
+        with serve('{"error": "No victims found"}', 404):
+            self.assertEqual(sources.ransomware_victims(NESTLE, session=object()), [])
+
+    def test_part_of_a_name_is_not_the_company(self):
+        claims = [{"victim": v, "group": "x", "claim_url": "http://%d.onion/" % i}
+                  for i, v in enumerate(["New Tiles S.L.", "umi-tiles.com", "Topps Tiles PLC"])]
+        with serve(json.dumps(claims)):
+            found = sources.ransomware_victims(Entity(ORGANISATION, "Topps Tiles"), session=object())
+        self.assertEqual([r["link"] for r in found], ["http://2.onion/"])
+
+
+class Lookups(unittest.TestCase):
+    BREACHES = {"ExposedBreaches": {"breaches_details": [
+        {"breach": "OldSite", "xposed_date": "2012", "xposed_data": "Email addresses;Passwords",
+         "password_risk": "plaintext"},
+        {"breach": "NewSite", "xposed_date": "2024", "xposed_data": "Email addresses"}]}}
+
+    def test_breaches_are_named_newest_first_and_tied_to_the_address(self):
+        who = Entity(EMAIL, "a@example.com")
+        with serve(json.dumps(self.BREACHES)):
+            found = sources.known_breaches(who, session=object())
+        self.assertEqual([r["title"] for r in found], ["Breach: NewSite", "Breach: OldSite"])
+        self.assertTrue(all(who.names(r["source_text"]) for r in found))
+        self.assertIn("treat the password as known", found[1]["source_text"])
+        self.assertEqual(len({r["link"] for r in found}), 2)
+
+    def test_a_clean_address_is_an_answer_and_an_error_is_not(self):
+        who = Entity(EMAIL, "a@example.com")
+        with serve('{"Error": "Not found"}', 404):
+            self.assertIn("no breach", sources.known_breaches(who, session=object())[0]["source_text"])
+        with serve('{"detail": "slow down"}', 429), self.assertRaises(sources.LookupFailed):
+            sources.known_breaches(who, session=object())
+
+    def test_sources_that_do_not_answer_are_named(self):
+        with serve("<html>502</html>", 502):
+            found = sources.subject_sources([Entity(DOMAIN, "acme.com")])
+        self.assertEqual(list(found), [])
+        self.assertEqual(len(found.unreachable), 5)
+        self.assertIn("certificate index (crt.sh)", found.unreachable)
+
+    def test_an_address_goes_to_the_breach_index_and_nowhere_else(self):
+        with serve('{"Error": "Not found"}', 404) as get:
+            sources.subject_sources([Entity(EMAIL, "a@example.com")])
+        self.assertEqual([c.args[1].split("/")[2] for c in get.call_args_list], ["api.xposedornot.com"])
 
 
 class PublicNews(unittest.TestCase):
     def test_headlines_on_subject_with_https_links_only(self):
         with serve(FEED):
-            found = sources.public_reports(["nestle"], session=object())
+            found = sources.public_reports(NESTLE, session=object())
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]["title"],
                          "Public report: Nestlé confirms data breach (The Record, 2026-12-10)")
@@ -81,7 +128,7 @@ class PublicNews(unittest.TestCase):
         item = ("<item><title>Nestle breach {} - WSJ</title><link>https://n/{}</link>"
                 "<pubDate>Thu, 10 Dec 2026 10:00:00 GMT</pubDate><source>WSJ</source></item>")
         with serve("<rss>" + item.format("a", 1) + item.format("b", 2) + "</rss>"):
-            found = sources.public_reports(["nestle"], session=object())
+            found = sources.public_reports(NESTLE, session=object())
         self.assertEqual([r["cite_as"] for r in found], ["WSJ, 2026-12-10", "WSJ, 2026-12-10 (2)"])
 
 

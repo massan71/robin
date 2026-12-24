@@ -16,6 +16,7 @@ from config import (
     redact_secrets,
 )
 from llm import (
+    MAX_PLAN_QUERIES,
     filter_results,
     generate_summary,
     get_llm,
@@ -27,8 +28,10 @@ from llm import (
 from llm_utils import BufferedStreamingHandler, response_text
 from prompts import PRESETS
 from scrape import scrape_multiple
-from search import (engines_unreachable, get_search_results_detailed, mentions_subject,
-                    merge_result_lists, subject_terms)
+from entities import NAME, Entity, about_any, goes_astray, plan_queries
+from links import build_links
+from search import (engines_unreachable, get_search_results_detailed, merge_result_lists,
+                    subject_terms)
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +40,9 @@ PRESET_AUTO = "auto"
 
 # How long a structured source may hold the run after the engines answered.
 EXTRA_SOURCE_WAIT = 30
+# Named when the lookups as a whole gave no answer, or the engines did not.
+ALL_LOOKUPS = "leak-site, breach, domain and news lookups"
+ONION_ENGINES = "onion search engines"
 
 STATUS_OK = "ok"
 STATUS_NO_RESULTS = "no_results"
@@ -105,8 +111,10 @@ class Investigation:
     search_queries: List[str] = field(default_factory=list)
     question: str = ""
     focus: str = ""
-    # The name the question is about, from the AI's searches ([] for a topic).
-    subject: List[str] = field(default_factory=list)
+    # What the question is about, as typed entities ([] for a topic).
+    subjects: List[Entity] = field(default_factory=list)
+    # Lookups that did not answer, so their silence is not read as "nothing".
+    unreachable: List[str] = field(default_factory=list)
     results: List[dict] = field(default_factory=list)
     # What the engines did, when the search reported it: an empty result
     # list means nothing found only if an engine actually answered.
@@ -157,7 +165,21 @@ class Investigation:
             "search_queries": self.search_queries,
             "question": self.question,
             "focus": self.focus,
+            "subjects": [{"kind": e.kind, "value": e.value, "platform": e.platform}
+                         for e in self.subjects],
+            "links": self.links,
+            "unreachable": self.unreachable,
         }
+
+    @property
+    def subject(self) -> List[str]:
+        """The subjects as a person would write them."""
+        return [e.label for e in self.subjects]
+
+    @property
+    def links(self) -> List[dict]:
+        """What connects a company, domain or group to the kept sources."""
+        return build_links(self.subjects, self.filtered)
 
 
 def _preset_label(preset: str) -> str:
@@ -236,23 +258,31 @@ def run_investigation(cfg: Optional[RobinConfig],
         plan = plan_query(llm, query)
     except Exception as exc:
         raise PipelineError("refine", exc) from exc
-    inv.search_queries = list(plan.queries)
-    inv.refined = plan.queries[0]
+    subjects = plan.subjects
+    if subjects is None:
+        # The model did not say: the name every search shares is the subject.
+        shared = subject_terms(plan.queries)
+        subjects = [Entity(NAME, " ".join(shared))] if shared else []
+    inv.subjects = subjects
+    inv.search_queries = plan_queries(subjects, plan.queries, MAX_PLAN_QUERIES)
+    inv.refined = inv.search_queries[0]
     inv.question = plan.question
     inv.focus = plan.focus
     if inv.preset == PRESET_AUTO:
         inv.preset = plan.domain or DEFAULT_PRESET
         inv.preset_label = "{} (auto)".format(_preset_label(inv.preset))
-    # Structured sources (a ransomware victim tracker) are asked for the
-    # subject while the engines search, so they add no waiting.
-    subject = subject_terms(inv.search_queries)
-    inv.subject = subject
+    # The lookups that suit the subject (leak-site claims, breaches, domain
+    # records) run while the engines search, so they add no waiting.
     extra = {"results": []}
     extra_thread = None
-    if extra_sources is not None and subject:
+    if extra_sources is not None and subjects:
         def _ask_extra():
             try:
-                extra["results"] = list(extra_sources(subject) or [])
+                # Not `or []`: an empty answer still says who did not reply.
+                found = extra_sources(subjects)
+                found = [] if found is None else found
+                extra["unreachable"] = list(getattr(found, "unreachable", ()))
+                extra["results"] = list(found)
             except Exception as exc:
                 logger.info("Extra source failed (%s).", exc)
         extra_thread = threading.Thread(target=_ask_extra, daemon=True)
@@ -278,6 +308,8 @@ def run_investigation(cfg: Optional[RobinConfig],
     # quick; a failed review or second round just keeps the first.
     if inv.results and not engines_unreachable(inv.search_stats):
         more = review_search(llm, inv.question or query, inv.search_queries, inv.results)
+        # Half of a name finds other people and companies.
+        more = [q for q in more if not goes_astray(subjects, q)]
         if more:
             inv.search_queries.extend(more)
             stage("search")
@@ -290,9 +322,18 @@ def run_investigation(cfg: Optional[RobinConfig],
             except Exception as exc:
                 logger.warning("Second search round failed (%s); keeping the first.", exc)
 
-    if not inv.results:
+    # The lookups can hold the answer when the onion engines return nothing (a
+    # known breach of an email, say), so they are collected before Robin
+    # decides that a search came back empty.
+    if extra_thread is not None:
+        extra_thread.join(timeout=EXTRA_SOURCE_WAIT)
+        inv.unreachable = list(extra.get("unreachable", [ALL_LOOKUPS]))
+    if not inv.results and not extra["results"]:
         return _finish(inv, STATUS_ENGINES_UNREACHABLE
                        if engines_unreachable(inv.search_stats) else STATUS_NO_RESULTS)
+
+    if engines_unreachable(inv.search_stats):
+        inv.unreachable.append(ONION_ENGINES)
 
     # The user's cap applies before the model is asked to rank anything.
     if len(inv.results) > max_results:
@@ -306,8 +347,6 @@ def run_investigation(cfg: Optional[RobinConfig],
     # Claims from a structured source name the subject by construction: they
     # are read whatever the filter picks, first, and keep their record text so
     # the report has the claim even when the group's own site is down.
-    if extra_thread is not None:
-        extra_thread.join(timeout=EXTRA_SOURCE_WAIT)
     source_texts = {}
     # The name a report cites each sourced page by: its link, or a short label
     # where the link is a long redirect (a news feed's).
@@ -329,10 +368,13 @@ def run_investigation(cfg: Optional[RobinConfig],
         known = set(source_texts)
         inv.results = sourced + [r for r in inv.results if r.get("link") not in known]
 
-    candidates = inv.results
-    if subject:
-        named = [r for r in inv.results
-                 if mentions_subject("%s %s" % (r.get("title", ""), r.get("link", "")), subject)]
+    # The records are kept whatever the AI picks, so it chooses among the dark
+    # web pages alone. Counting a record as "names the subject" would leave
+    # every page unopened, since a record always does.
+    candidates = [r for r in inv.results if r.get("link") not in source_texts]
+    if subjects:
+        named = [r for r in candidates
+                 if about_any(subjects, "%s %s" % (r.get("title", ""), r.get("link", "")))]
         inv.search_stats["on_subject"] = len(named)
         if named:
             candidates = named
@@ -348,14 +390,13 @@ def run_investigation(cfg: Optional[RobinConfig],
         picked = [r for r in inv.filtered if r.get("link") not in source_texts]
         budget = max(0, max_scrape - sum(1 for r in sourced if r.get("fetch", True)))
         inv.filtered = sourced + picked[:budget]
+    else:
+        inv.filtered = inv.filtered[:max_scrape]
 
     if not inv.filtered:
         # Nothing on topic. Robin stops here on purpose rather than summarizing
         # unrelated pages.
         return _finish(inv, STATUS_NOTHING_RELEVANT)
-
-    if len(inv.filtered) > max_scrape:
-        inv.filtered = inv.filtered[:max_scrape]
 
     # Stage 5 - scrape
     stage("scrape")
@@ -383,10 +424,12 @@ def run_investigation(cfg: Optional[RobinConfig],
     # Pages whose text never names the subject are dropped before the report.
     # When not one names it, there is nothing about the subject to report:
     # Robin stops and says so instead of describing unrelated leaks.
-    if subject and inv.scraped:
+    if subjects and inv.scraped:
         on_subject = {url: text for url, text in inv.scraped.items()
-                      if mentions_subject(text, subject)}
+                      if about_any(subjects, text)}
         inv.search_stats["pages_off_subject"] = len(inv.scraped) - len(on_subject)
+        inv.search_stats["pages_opened"] = len(set(inv.scraped) - set(source_texts)
+                                               - set(cite_as.values()))
         if not on_subject:
             inv.scraped = {}
             return _finish(inv, STATUS_NOTHING_RELEVANT)
@@ -409,9 +452,20 @@ def run_investigation(cfg: Optional[RobinConfig],
             on_token(chunk)
 
     llm.callbacks = [BufferedStreamingHandler(ui_callback=_emit)]
+    guidance = focus
+    opened = inv.search_stats.get("pages_opened")
+    if sourced and opened:
+        off = inv.search_stats.get("pages_off_subject", 0)
+        guidance = "; ".join(x for x in (focus, "Robin also opened {} dark web pages and {} of them "
+                                         "name the subject, so say that where the dark web is "
+                                         "discussed".format(opened, opened - off)) if x)
+    if inv.unreachable:
+        guidance = "; ".join(x for x in (guidance, "these sources did not answer, so say they could "
+                             "not be checked and never that they found nothing: "
+                             + ", ".join(inv.unreachable)) if x)
     try:
         returned = generate_summary(llm, query, inv.scraped, preset=inv.preset,
-                                    custom_instructions=focus)
+                                    custom_instructions=guidance)
     except Exception as exc:
         raise PipelineError("summarize", exc) from exc
 

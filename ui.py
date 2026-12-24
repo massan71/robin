@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 from scrape import scrape_multiple
-from search import engines_unreachable, get_search_results_detailed
+from search import get_search_results_detailed, refresh_in_background
 from llm_utils import (
     BufferedStreamingHandler,
     default_model,
@@ -24,10 +24,12 @@ from llm_utils import (
 from llm import get_llm, answer_followup, build_followup_context
 # The investigation lives in pipeline.py, which the MCP server calls too. This
 # page supplies the widgets, the spinners and the panels.
-from pipeline import PRESET_AUTO, PipelineError, followup_model, run_investigation
+from pipeline import ONION_ENGINES, PRESET_AUTO, PipelineError, followup_model, run_investigation
 from prompts import PRESETS, PRESET_PROMPTS
 from store import load_investigations
-from sources import NEWS_LABEL, TRACKER_LABEL, subject_sources
+from entities import KIND_LABELS
+from links import links_csv, links_dot
+from sources import BREACH_LABEL, DOMAIN_LABEL, NEWS_LABEL, TRACKER_LABEL, subject_sources
 from langchain_core.messages import HumanMessage, AIMessage
 from config import DEPTH_LIMITS, RobinConfig
 from health import check_llm_health, check_search_engines, check_tor_proxy
@@ -81,6 +83,20 @@ def _render_pipeline_error(stage: str, err: Exception) -> None:
     st.stop()
 
 
+def _unchecked(investigation) -> list:
+    """The hint naming what did not answer, so that finding nothing is never
+    read as an all-clear. Empty when everything was checked."""
+    # The engines are counted below, so their entry is not repeated.
+    missing = [m for m in investigation.unreachable if m != ONION_ENGINES]
+    failed = int(investigation.search_stats.get("engines_failed") or 0)
+    if failed:
+        missing.append("{} onion search engine{}".format(failed, "" if failed == 1 else "s"))
+    if not missing:
+        return []
+    return ["- **Not checked**, because it did not answer: {}. "
+            "Try again in a few minutes.".format(", ".join(missing))]
+
+
 def _render_no_results(headline: str, hints: list) -> None:
     """Stop the page and say plainly that nothing was found.
 
@@ -91,24 +107,13 @@ def _render_no_results(headline: str, hints: list) -> None:
     st.stop()
 
 
-# Cached backend calls. They live here because `st.cache_data` is Streamlit's,
-# and the pipeline takes them as injected callables so a repeated query reuses
-# the cached search and scrape.
-@st.cache_data(ttl=200, show_spinner=False)
-def _cached_search(refined_query: str, threads: int):
-    return get_search_results_detailed(refined_query, max_workers=threads)
+# Every search is live. The pipeline takes these as injected callables; neither
+# keeps anything, so asking twice asks the dark web twice.
+def live_search(queries, threads: int):
+    return get_search_results_detailed(queries, max_workers=threads)
 
 
-def cached_search_results(refined_query: str, threads: int):
-    """The cached search, except an outage: a retry has to search again."""
-    outcome = _cached_search(refined_query, threads)
-    if engines_unreachable(outcome["stats"]):
-        _cached_search.clear(refined_query, threads)
-    return outcome
-
-
-@st.cache_data(ttl=200, show_spinner=False)
-def cached_scrape_multiple(filtered: list, threads: int, content_chars: int):
+def live_scrape(filtered: list, threads: int, content_chars: int):
     return scrape_multiple(filtered, max_workers=threads,
                            max_return_chars=content_chars)
 
@@ -210,6 +215,8 @@ st.html(
 .robin-badge { flex: none; margin-top: .18rem; padding: .12rem .45rem; border-radius: 6px; font-size: .62rem; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; }
 .robin-badge.onion { background: rgba(139, 92, 246, .16); color: #C9B6FF; }
 .robin-badge.claim { background: rgba(244, 63, 94, .14); color: #FDA4AF; }
+.robin-badge.breach { background: rgba(251, 146, 60, .15); color: #FDBA74; }
+.robin-badge.record { background: rgba(52, 211, 153, .13); color: #6EE7B7; }
 .robin-badge.news { background: rgba(56, 189, 248, .13); color: #7DD3FC; }
 
 .robin-facts { display: grid; grid-template-columns: 9.5rem 1fr; gap: .6rem 1rem; margin: .8rem 0 0; }
@@ -306,6 +313,10 @@ if not model_options:
         )
     st.stop()
 
+# Onion engines come and go: the ones that were offline are tested again on
+# every connection, in the background, and searched when they are back.
+refresh_in_background()
+
 # "Auto" picks a model per question (see llm_utils.suggest_model). Offered
 # only when there is a choice to make.
 MODEL_AUTO = "__auto__"
@@ -320,15 +331,15 @@ preset_placeholders = {
     PRESET_AUTO: "e.g. Only pages from the last year. Name the sellers.",
     "threat_intel": "e.g. Pay extra attention to cryptocurrency wallet addresses and exchange names.",
     "ransomware_malware": "e.g. Highlight any references to double-extortion tactics or known ransomware-as-a-service affiliates.",
-    "personal_identity": "e.g. Flag any passport or government ID numbers and note which country they appear to be from.",
+    "personal_identity": "e.g. List which passwords to change first, most urgent at the top.",
     "corporate_espionage": "e.g. Prioritize any mentions of source code repositories, API keys, or internal Slack/email dumps.",
 }
 
 EXAMPLE_QUESTIONS = (
     "Is acme.com's customer data for sale?",
     "What has LockBit claimed this month?",
+    "Is name@example.com in a breach?",
     "Are there leaks that mention Contoso?",
-    "Who is selling access to European banks?",
 )
 HISTORY_LIMIT = 40
 
@@ -407,6 +418,9 @@ def _open_saved(saved: dict) -> None:
         "question": saved.get("question", ""),
         "search_queries": list(saved.get("search_queries") or []),
         "focus": saved.get("focus", ""),
+        "subjects": saved.get("subjects") or [],
+        "links": saved.get("links") or [],
+        "unreachable": saved.get("unreachable") or [],
         "model": saved.get("model", ""),
         "model_reason": "",
         "preset": _preset_key_of(saved),
@@ -442,19 +456,18 @@ def _use_example(text: str) -> None:
 
 _SOURCE_GROUPS = (
     ("claim", "Leak-site claims", "Claim"),
+    ("breach", "Known breaches", "Breach"),
     ("onion", "Dark web pages", "Onion"),
     ("news", "Public reports", "News"),
+    ("record", "Domain records", "Record"),
 )
-_TITLE_PREFIXES = ("Ransomware claim: ", "Public report: ")
+_TITLE_PREFIXES = ("Ransomware claim: ", "Public report: ", "Breach: ")
+_KIND_OF_SOURCE = {TRACKER_LABEL: "claim", BREACH_LABEL: "breach", NEWS_LABEL: "news",
+                   DOMAIN_LABEL: "record"}
 
 
 def _source_kind(item: dict) -> str:
-    source = item.get("source", "")
-    if source == TRACKER_LABEL:
-        return "claim"
-    if source == NEWS_LABEL:
-        return "news"
-    return "onion"
+    return _KIND_OF_SOURCE.get(item.get("source", ""), "onion")
 
 
 def _short_host(link: str) -> str:
@@ -479,6 +492,8 @@ def _sources_html(items, kind: str, badge: str) -> str:
         link = str(item.get("link") or "")
         detail = item.get("cite_as") or " · ".join(
             part for part in (_short_host(link), str(item.get("date") or "")) if part)
+        if kind == "breach" and item.get("detail"):
+            detail = " · ".join(x for x in (str(item.get("date") or ""), str(item["detail"])) if x)
         if link.startswith(("http://", "https://")):
             title_html = (f'<a href="{html.escape(link, quote=True)}" target="_blank" '
                           f'rel="noopener noreferrer">{html.escape(title)}</a>')
@@ -589,6 +604,12 @@ def _render_facts(inv: dict) -> None:
     rows = []
     if inv.get("question"):
         rows.append(("Understood as", html.escape(inv["question"])))
+    subjects = [s for s in inv.get("subjects") or [] if isinstance(s, dict) and s.get("value")]
+    if subjects:
+        rows.append(("Starting point", "<br>".join(
+            "{} <small>{}</small>".format(html.escape(str(s["value"])),
+                                          html.escape(KIND_LABELS.get(s.get("kind"), "")))
+            for s in subjects)))
     queries = inv.get("search_queries") or ([inv["refined"]] if inv.get("refined") else [])
     if queries:
         rows.append(("Searched for", "".join(f"<code>{html.escape(q)}</code>" for q in queries)))
@@ -605,6 +626,9 @@ def _render_facts(inv: dict) -> None:
     if inv.get("scraped_count") is not None:
         counts += f", {inv['scraped_count']} pages read"
     rows.append(("Results", counts))
+    if inv.get("unreachable"):
+        rows.append(("Did not answer", html.escape(", ".join(map(str, inv["unreachable"])))
+                     + "<br><small>Not checked, which is not the same as nothing found.</small>"))
     if inv.get("file"):
         rows.append(("Saved as", f"<code>{html.escape(inv['file'])}</code>"))
     st.markdown("<dl class='robin-facts'>" + "".join(f"<dt>{name}</dt><dd>{value}</dd>"
@@ -612,12 +636,34 @@ def _render_facts(inv: dict) -> None:
                 unsafe_allow_html=True)
 
 
+def _render_links(rows: list) -> None:
+    """What connects a company, group or domain to its sources, and where to go next."""
+    st.graphviz_chart(links_dot(rows), width="content")
+    onward = [r["to"] for r in rows if r.get("kind") in ("group", "domain")]
+    onward = list(dict.fromkeys(onward))[:8]
+    if onward:
+        st.caption("Investigate one of these next. Each one runs a new, live search.")
+        with st.container(horizontal=True, gap="small", key="linkpivots"):
+            for i, name in enumerate(onward):
+                if st.button(_plain(name), key=f"link_{i}", icon=":material/search:"):
+                    st.session_state["pivot_query"] = name
+                    st.rerun()
+    st.download_button("Export links (CSV)", data=links_csv(rows), file_name="robin_links.csv",
+                       mime="text/csv", icon=":material/download:", on_click="ignore",
+                       key="download_links", help="For a spreadsheet or a graph tool. Robin never "
+                                                  "reads this file back.")
+
+
 def _render_investigation(inv: dict) -> None:
     """The header, then the report, its sources and how Robin searched, in tabs."""
     _render_header(inv)
     sources = inv.get("sources") or []
-    report_tab, sources_tab, facts_tab = st.tabs(
-        ["Report", f"Sources ({len(sources)})", "How Robin searched"])
+    links = [r for r in inv.get("links") or [] if isinstance(r, dict) and r.get("from") and r.get("to")]
+    names = ["Report", f"Sources ({len(sources)})"] + (["Links"] if links else []) + ["How Robin searched"]
+    report_tab, sources_tab, *links_tab, facts_tab = st.tabs(names)
+    if links_tab:
+        with links_tab[0]:
+            _render_links(links)
     with report_tab:
         _render_report(inv.get("summary") or "")
     with sources_tab:
@@ -1021,8 +1067,9 @@ with st.sidebar:
                     for r in engine_results))
 
     st.markdown(
-        "<div class='robin-footer'>Robin by <a href='https://www.linkedin.com/in/apurvsinghgautam/' "
-        "target='_blank' rel='noopener noreferrer'>Apurv Singh Gautam</a>.<br>"
+        "<div class='robin-footer'>Robin by Max Sangalli.<br>Based on the "
+        "<a href='https://github.com/apurvsinghgautam/robin' target='_blank' "
+        "rel='noopener noreferrer'>original by Apurv Singh Gautam</a>.<br>"
         "For lawful investigative use only.</div>",
         unsafe_allow_html=True,
     )
@@ -1039,8 +1086,8 @@ if not _do_run and not _active:
     _logo = _logo_uri()
     hero_slot.markdown(
         "<div class='robin-hero'>{}<h1>What do you want to find out?</h1>"
-        "<p>Ask in plain words. Robin plans the searches, checks onion search engines over "
-        "Tor, leak-site trackers and the news, then writes an answer with its sources.</p>"
+        "<p>Start from a company, domain, name, email, phone number or username. Robin checks "
+        "the dark web, leak-site claims, known breaches and the news, all live.</p>"
         "</div>".format(f"<img src='{_logo}' alt=''>" if _logo else ""),
         unsafe_allow_html=True,
     )
@@ -1053,9 +1100,9 @@ if not _do_run and not _active:
         st.markdown(
             "<div class='robin-steps'>"
             "<div class='robin-step'><i>1 · ASK</i><b>Name what you are after</b>"
-            "<span>A company, a domain, a threat actor, or a question in your own words.</span></div>"
+            "<span>A company, a domain, an email, a threat actor, or a question in your own words.</span></div>"
             "<div class='robin-step'><i>2 · SEARCH</i><b>Robin looks everywhere at once</b>"
-            "<span>Onion search engines, ransomware leak-site trackers and public news, in parallel.</span></div>"
+            "<span>Onion search engines, leak-site claims, known breaches and public news, live and in parallel.</span></div>"
             "<div class='robin-step'><i>3 · ANSWER</i><b>Get a sourced answer</b>"
             "<span>What is confirmed, what is only claimed, and how the dark web compares with public reports.</span></div>"
             "</div>",
@@ -1108,8 +1155,8 @@ if _do_run:
             threads=threads,
             on_stage=_on_stage,
             on_token=_on_token,
-            search_fn=cached_search_results,
-            scrape_fn=cached_scrape_multiple,
+            search_fn=live_search,
+            scrape_fn=live_scrape,
             preset_label=selected_preset_label,
             extra_sources=subject_sources,
         )
@@ -1134,7 +1181,7 @@ if _do_run:
     if investigation.status == "no_results":
         _render_no_results(
             "No dark web results came back for this query.",
-            [
+            _unchecked(investigation) + [
                 "- Try broader or differently worded search terms.",
                 "- Run **Diagnostics › Check Tor and search engines** in the sidebar; onion engines have irregular uptime.",
                 "- Confirm Tor is running and reachable on `socks5h://127.0.0.1:9050`.",
@@ -1142,7 +1189,8 @@ if _do_run:
         )
 
     if investigation.status == "nothing_relevant" and investigation.subject:
-        _subject = html.escape(" ".join(investigation.subject))
+        _subject = html.escape(" or ".join(investigation.subject))
+        _missing = _unchecked(investigation)
         _render_no_results(
             "Nothing on the dark web pages Robin found is about **{}**.".format(_subject),
             [
@@ -1150,9 +1198,10 @@ if _do_run:
                 "- {} links came back; {} named it in their title, and no page Robin "
                 "opened mentions it.".format(len(investigation.results),
                                              investigation.search_stats.get("on_subject", 0)),
-                "- That is a real answer: no current listing, leak or mention was found. "
-                "Try the company's domain or another name it goes by.",
-            ],
+                ("- Nothing was found in what Robin could check. " if _missing else
+                 "- That is a real answer: no current listing, leak or mention was found. ")
+                + "Try another name, a domain or an email address.",
+            ] + _missing,
         )
     elif investigation.status == "nothing_relevant":
         _render_no_results(
@@ -1187,6 +1236,9 @@ if _do_run:
         "question": investigation.question,
         "search_queries": list(investigation.search_queries or []),
         "focus": investigation.focus,
+        "subjects": [{"kind": e.kind, "value": e.value} for e in investigation.subjects],
+        "links": investigation.links,
+        "unreachable": investigation.unreachable,
         "model": run_model,
         "model_reason": model_reason,
         "preset": investigation.preset,

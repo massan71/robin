@@ -47,21 +47,28 @@ SEARCH_ENGINES = [
     {"name": "Torch", "url": "http://torchdeedp3i2jigzjdmfpn5ttjhthh5wbmda2rr3jvqjg5p77c54dqd.onion/search?query={query}&action=search"},
     {"name": "Tordex", "url": "http://tordexpmg4xy32rfp4ovnz7zq5ujoejwq2u26uxxtkscgo5u3losmeid.onion/search?query={query}"},
     {"name": "Not Evil", "url": "http://notevil2ebbr5xjww6nryjta7bycbriyi2vh7an3wcuovlznvobykmad.onion/search?search={query}"},
+    # Added 2026-12-24 after returning different, matching results for two
+    # unrelated searches.
+    {"name": "TorLib", "url": "http://torlibsiup3f3kntcddqssgep7pomvg6lgdjrhiqkr2fs3rkub43eyid.onion/search/?q={query}"},
+    {"name": "Torland", "url": "http://torlbmqwtudkorme6prgfpmsnile7ug2zm4u3ejpcncxuhpu4k2j4kyd.onion/index.php?a=search&q={query}"},
 ]
 
-# Dropped on 2026-12-16 after failing every attempt on fresh circuits. Restore
-# an entry above if it comes back.
-#   Offline ("Host unreachable": no onion descriptor published):
-#     Torgle  http://iy3544gmoeclh5de6gez2256v6pjh4omhpqdh2wpeeppjtvqmjhkfwad.onion/torgle/?query={query}
-#     Kaizer  http://kaizerwfvp5gxu6cppibp7jhcqptavq3iqef66wbxenh6a2fklibdvid.onion/search?q={query}
-#     Anima   http://anima4ffe27xmakwnseih3ic2y7y3l6e7fucwk4oerdn4odf7k74tbid.onion/search?q={query}
-#     Tornado http://tornadoxn3viscgz647shlysdy7ea5zqzwda7hierekeuokh5eh5b3qd.onion/search?q={query}
-#     OSS     http://3fzh7yuupdfyjhwt3ugzqqof6ulbcl27ecev33knxe3u7goi3vfn2qqd.onion/oss/index.php?search={query}
-#   Not answering (descriptor found, connection always times out):
-#     Torland http://torlbmqwtudkorme6prgfpmsnile7ug2zm4u3ejpcncxuhpu4k2j4kyd.onion/index.php?a=search&q={query}
-#   Unusable: every result is an opaque /out/<token> redirect, so no target
-#   .onion can be read, and its results page carries abuse-material ads.
-#     Excavator http://2fd6cemt4gmccflhm6imvdfvli3nf7zn6rfrwpsy7uhxrgbypvwf5fad.onion/search?query={query}
+# Engines that were offline when last tried (2026-12-24). They are tested again
+# on every connection (refresh_engines) and searched while they answer.
+STANDBY_ENGINES = [
+    {"name": "Haystak", "url": "http://haystak5njsmn2hqkewecpaxetahtwhsbsa64jom2k22z5afxhnpxfid.onion/?q={query}"},
+    {"name": "Torgle", "url": "http://iy3544gmoeclh5de6gez2256v6pjh4omhpqdh2wpeeppjtvqmjhkfwad.onion/torgle/?query={query}"},
+    {"name": "Kaizer", "url": "http://kaizerwfvp5gxu6cppibp7jhcqptavq3iqef66wbxenh6a2fklibdvid.onion/search?q={query}"},
+    {"name": "Anima", "url": "http://anima4ffe27xmakwnseih3ic2y7y3l6e7fucwk4oerdn4odf7k74tbid.onion/search?q={query}"},
+    {"name": "Tornado", "url": "http://tornadoxn3viscgz647shlysdy7ea5zqzwda7hierekeuokh5eh5b3qd.onion/search?q={query}"},
+    {"name": "OSS", "url": "http://3fzh7yuupdfyjhwt3ugzqqof6ulbcl27ecev33knxe3u7goi3vfn2qqd.onion/oss/index.php?search={query}"},
+]
+
+# Tried and left out on purpose; do not add these back:
+#   Excavator: opaque /out/<token> links, and abuse-material ads on its results.
+#   Deep Dark Search Engine (Our Realm): returned links the abuse filter flagged.
+#   Googlonion, TorSearch: the same links or adverts whatever is searched.
+#   The many "haystak" lookalikes: clones of the one address above.
 
 DEFAULT_SEARCH_ENGINES = [e["url"] for e in SEARCH_ENGINES]
 
@@ -107,7 +114,7 @@ ONION_URL_RE = re.compile(r'https?://[a-z0-9.-]+\.onion[^\s"\'<>]*', re.IGNORECA
 # not a target. Matched on host, not path, since /index.php and /search.php are
 # also the landing paths of most PHP onion forums and markets.
 _ENGINE_HOSTS = {
-    (urlparse(e["url"]).hostname or "").lower() for e in SEARCH_ENGINES
+    (urlparse(e["url"]).hostname or "").lower() for e in SEARCH_ENGINES + STANDBY_ENGINES
 }
 
 
@@ -177,7 +184,7 @@ ENGINE_OK = "ok"
 ENGINE_EMPTY = "empty"
 ENGINE_FAILED = "failed"
 
-_ENGINE_NAMES = {engine["url"]: engine["name"] for engine in SEARCH_ENGINES}
+_ENGINE_NAMES = {engine["url"]: engine["name"] for engine in SEARCH_ENGINES + STANDBY_ENGINES}
 
 
 def _engine_name(endpoint):
@@ -508,15 +515,9 @@ def subject_terms(queries):
             counts[term] = counts.get(term, 0) + 1
     # Shared by at least half the queries (all of them when there are two).
     need = max(1, (len(queries) + 1) // 2) if len(queries) > 2 else len(queries)
-    return sorted(t for t, n in counts.items() if n >= need)
-
-
-def mentions_subject(text, terms):
-    """Whether `text` names any subject term (a 5-letter stem is enough)."""
-    if not terms:
-        return True
-    words = set(_terms(text))
-    return any(_term_in(t, words) for t in terms)
+    # In the order they were written, so "topps tiles" stays that name.
+    return [t for t in dict.fromkeys(w for q in queries for w in _terms(q))
+            if counts.get(t, 0) >= need]
 
 
 def merge_result_lists(result_lists, queries, per_host_limit=None):
@@ -572,6 +573,58 @@ def _merge_engine_records(endpoint, records):
     return _engine_record(endpoint, status, links, http_status=http_status, error=error)
 
 
+# --- Keeping the engine list current ---
+
+# How long one test of the standby engines holds.
+ENGINE_REFRESH_SECONDS = 600
+_standby = {"live": [], "checked": None, "started": None}
+_standby_lock = threading.Lock()
+
+
+def active_engines():
+    """Every engine to ask now: the regular ones and any standby one that is back."""
+    return DEFAULT_SEARCH_ENGINES + [e for e in _standby["live"] if e not in DEFAULT_SEARCH_ENGINES]
+
+
+def _engine_works(endpoint):
+    """Whether an engine answers two unrelated searches with different results."""
+    found = []
+    for query in ("ransomware", "library"):
+        record = fetch_search_results_detailed(endpoint, encode_query(query))
+        found.append({link["link"] for link in record["links"]})
+    return len(found[0]) >= 3 and found[0] != found[1]
+
+
+def refresh_engines(deadline=60):
+    """Test every standby engine over Tor and search with the ones that work.
+
+    The regular engines need no test: every search asks all of them, live.
+    Returns the names of the standby engines now in use.
+    """
+    executor = ThreadPoolExecutor(max_workers=len(STANDBY_ENGINES))
+    try:
+        futures = {executor.submit(_engine_works, e["url"]): e["url"] for e in STANDBY_ENGINES}
+        done, _ = wait(futures, timeout=deadline)
+        live = {futures[f] for f in done if not f.exception() and f.result()}
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+    with _standby_lock:
+        _standby["live"] = [e["url"] for e in STANDBY_ENGINES if e["url"] in live]
+        _standby["checked"] = time.time()
+    return [_engine_name(url) for url in _standby["live"]]
+
+
+def refresh_in_background(max_age=ENGINE_REFRESH_SECONDS):
+    """Refresh the engine list without making anyone wait, at most every `max_age` s."""
+    with _standby_lock:
+        now = time.time()
+        if _standby["started"] is not None and now - _standby["started"] < max_age:
+            return False
+        _standby["started"] = now
+    threading.Thread(target=refresh_engines, daemon=True).start()
+    return True
+
+
 def get_search_results_detailed(refined_query, max_workers=5, per_host_limit=None,
                                 deadline=None):
     """The results, plus what the engines did to produce them.
@@ -594,10 +647,11 @@ def get_search_results_detailed(refined_query, max_workers=5, per_host_limit=Non
         queries = [""]
     limit = MAX_RESULTS_PER_HOST if per_host_limit is None else per_host_limit
     deadline = SEARCH_DEADLINE if deadline is None else deadline
-    order = {endpoint: index for index, endpoint in enumerate(DEFAULT_SEARCH_ENGINES)}
-    tasks = [(endpoint, qi) for endpoint in DEFAULT_SEARCH_ENGINES for qi in range(len(queries))]
+    endpoints = active_engines()
+    order = {endpoint: index for index, endpoint in enumerate(endpoints)}
+    tasks = [(endpoint, qi) for endpoint in endpoints for qi in range(len(queries))]
     workers = max(1, min(max(int(max_workers), len(tasks)), ENGINE_WORKERS_MAX))
-    per_engine = {endpoint: [None] * len(queries) for endpoint in DEFAULT_SEARCH_ENGINES}
+    per_engine = {endpoint: [None] * len(queries) for endpoint in endpoints}
     # Not a `with` block: leaving one waits for every worker, which is exactly
     # the hung engine the deadline exists to stop waiting for. Stragglers end
     # on their own timeout in the background; their results are dropped.
@@ -644,7 +698,7 @@ def get_search_results_detailed(refined_query, max_workers=5, per_host_limit=Non
     return {
         "results": kept,
         "stats": {
-            "engines_queried": len(DEFAULT_SEARCH_ENGINES),
+            "engines_queried": len(endpoints),
             "engines_answered": count(ENGINE_OK),
             "engines_empty": count(ENGINE_EMPTY),
             "engines_failed": count(ENGINE_FAILED),

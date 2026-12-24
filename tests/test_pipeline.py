@@ -11,6 +11,8 @@ import openai
 
 import llm
 import pipeline
+from entities import EMAIL, Entity
+from sources import Found
 import search
 import store
 from prompts import PRESETS
@@ -219,6 +221,54 @@ class ARunThatStopsEarly(PipelineTestCase):
         self.scraped = {}
         inv = self.assertStopsAt("nothing_readable", "scrape")
         self.assertEqual((inv.filtered, inv.scraped), (RESULTS[:2], {}))
+
+
+class LookupsCountWithoutTheOnionEngines(PipelineTestCase):
+    """A known breach is still reported when the engines return nothing or are down."""
+
+    WHO = Entity(EMAIL, "a@example.com")
+    BREACH = {"title": "Breach: OldSite", "link": "https://index.example/a#OldSite", "fetch": False,
+              "source": "index", "source_text": "a@example.com is in the OldSite breach."}
+
+    def ask(self, extra, **overrides):
+        self.results, self.filtered, self.scraped = [], [], {}
+        plan = llm.SearchPlan(queries=["a@example.com"], question="q", subjects=[self.WHO])
+        with mock.patch.object(pipeline, "plan_query", return_value=plan):
+            return self.run_it(extra_sources=extra, **overrides)
+
+    def test_a_breach_is_reported_when_no_link_came_back(self):
+        inv = self.ask(lambda entities: Found([self.BREACH]))
+        self.assertEqual(inv.status, pipeline.STATUS_OK)
+        self.assertEqual([r["title"] for r in inv.filtered], ["Breach: OldSite"])
+        self.assertEqual(inv.unreachable, [])
+
+    def test_engines_that_were_down_are_named_in_the_report(self):
+        self.stats = {"engines_empty": 0, "engines_failed": 14}
+        inv = self.ask(lambda entities: Found([self.BREACH], ["DNS"]))
+        self.assertEqual(inv.status, pipeline.STATUS_OK)
+        self.assertEqual(inv.unreachable, ["DNS", pipeline.ONION_ENGINES])
+        told = pipeline.generate_summary.call_args.kwargs["custom_instructions"]
+        self.assertIn("could not be checked", told)
+        self.assertIn(pipeline.ONION_ENGINES, told)
+
+    def test_many_records_do_not_keep_the_dark_web_pages_shut(self):
+        records = [dict(self.BREACH, link="https://index.example/a#%d" % i) for i in range(16)]
+        pages = {"http://one.onion/": "dump: a@example.com:x", "http://two.onion/": "unrelated"}
+        onion = [{"title": "Combo list", "link": link} for link in pages]
+        plan = llm.SearchPlan(queries=["a@example.com"], question="q", subjects=[self.WHO])
+        self.results, self.filtered, self.scraped = onion, onion, pages
+        with mock.patch.object(pipeline, "plan_query", return_value=plan):
+            inv = self.run_it(extra_sources=lambda entities: Found(records))
+        self.assertEqual(self.filter_calls[0]["results"], onion)
+        self.assertEqual([r["link"] for r in self.scrape_calls[0][0]], list(pages))
+        self.assertEqual(len(inv.filtered), 17)  # Every record, and the page that has the address.
+        self.assertIn("opened 2 dark web pages and 1 of them name the subject",
+                      pipeline.generate_summary.call_args.kwargs["custom_instructions"])
+
+    def test_nothing_anywhere_still_stops_and_says_what_failed(self):
+        self.assertEqual(self.ask(lambda entities: Found()).status, "no_results")
+        self.assertEqual(self.ask(lambda entities: Found([], ["DNS"])).unreachable, ["DNS"])
+        self.assertEqual(self.ask(_boom).unreachable, [pipeline.ALL_LOOKUPS])
 
 
 class ARunThatFails(PipelineTestCase):

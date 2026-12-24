@@ -48,8 +48,8 @@ class ThePageRunsThePipeline(unittest.TestCase):
     def test_no_stage_is_called_or_imported_directly(self):
         self.assertEqual(PIPELINE_STAGES & (called_names(TREE) | imported_names(TREE)), set())
         self.assertIn("run_investigation", called_names(TREE))
-        self.assertIn("search_fn=cached_search_results", SOURCE)
-        self.assertIn("scrape_fn=cached_scrape_multiple", SOURCE)
+        self.assertIn("search_fn=live_search", SOURCE)
+        self.assertIn("scrape_fn=live_scrape", SOURCE)
 
     def test_every_status_the_pipeline_can_return_is_handled(self):
         statuses = {value for name, value in vars(pipeline).items() if name.startswith("STATUS_")}
@@ -132,44 +132,32 @@ class PipelineErrorGuidance(unittest.TestCase):
                 self.assertNotIn("Refresh the model list or restart Robin", shown)
 
 
-class _FakeCache:
-    """`st.cache_data` with a per-arguments `.clear`, recording every real call."""
+class NothingFoundIsNotAnAllClear(unittest.TestCase):
+    def hints(self, unreachable=(), failed=0):
+        ui = load_from_ui({"_unchecked"}, {"ONION_ENGINES": pipeline.ONION_ENGINES})
+        return ui["_unchecked"](pipeline.Investigation(
+            query="q", unreachable=list(unreachable), search_stats={"engines_failed": failed}))
 
-    def __init__(self):
-        self.calls = []
+    def test_what_did_not_answer_is_named_once(self):
+        self.assertEqual(self.hints(), [])
+        self.assertIn("DNS, 1 onion search engine.", self.hints(["DNS"], 1)[0])
+        every = self.hints([pipeline.ONION_ENGINES], 14)[0]
+        self.assertIn("14 onion search engines", every)
+        self.assertEqual(every.count("onion search engines"), 1)
 
-    def cache_data(self, **_):
-        def decorate(fn):
-            memo = {}
-
-            def cached(*args):
-                if args not in memo:
-                    self.calls.append(args)
-                    memo[args] = fn(*args)
-                return memo[args]
-            cached.clear = lambda *args: memo.pop(args, None)
-            return cached
-        return decorate
+    def test_a_real_answer_is_only_claimed_when_everything_was_checked(self):
+        self.assertIn('if _missing else\n                 "- That is a real answer', SOURCE)
 
 
-class TheSearchCache(unittest.TestCase):
-    """The cached search keeps the engine statistics and never caches an outage."""
-
-    def test_an_outage_searches_again_and_an_answer_is_reused(self):
-        cases = [
-            ("outage", {"engines_answered": 0, "engines_empty": 0, "engines_failed": 16}, 2),
-            ("answer", {"engines_answered": 9, "engines_empty": 2, "engines_failed": 5}, 1),
-        ]
-        for name, stats, searches in cases:
-            with self.subTest(name):
-                outcome = {"results": [], "stats": stats}
-                st = _FakeCache()
-                ui = load_from_ui({"_cached_search", "cached_search_results"}, {
-                    "st": st, "engines_unreachable": search.engines_unreachable,
-                    "get_search_results_detailed": lambda query, max_workers: outcome})
-                for _ in range(2):
-                    self.assertEqual(ui["cached_search_results"]("acme leak", 4), outcome)
-                self.assertEqual(len(st.calls), searches)
+class EverySearchIsLive(unittest.TestCase):
+    def test_asking_twice_searches_twice(self):
+        asked = []
+        ui = load_from_ui({"live_search"}, {
+            "get_search_results_detailed": lambda query, max_workers: asked.append(query) or {}})
+        ui["live_search"]("acme leak", 4)
+        ui["live_search"]("acme leak", 4)
+        self.assertEqual(asked, ["acme leak"] * 2)
+        self.assertNotIn("st.cache_data", SOURCE)
 
 
 class _Recorder:
