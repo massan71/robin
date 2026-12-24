@@ -10,7 +10,7 @@ ROOT="$PWD"
 ROBIN_SRC="${ROBIN_SRC:-$(cd "$ROOT/.." && pwd)}"
 OUT="${OUT:-$ROOT/build}"
 APP="$OUT/Robin.app"
-VERSION="1.1.0"
+VERSION="1.2.0"
 
 if [ ! -f "$ROBIN_SRC/ui.py" ]; then
   echo "Robin's source (ui.py) was not found in $ROBIN_SRC. Run build.sh from RobinMac/ inside the repo, or set ROBIN_SRC." >&2
@@ -70,6 +70,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$COMMIT</string>
+  <key>NSHumanReadableCopyright</key><string>© 2026 Max Sangalli. Based on the original Robin, © 2025 Apurv Singh Gautam. MIT license.</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>

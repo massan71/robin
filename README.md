@@ -1,19 +1,20 @@
 <div align="center">
    <img src=".github/assets/logo.png" alt="Logo" width="300">
-   <br><a href="https://github.com/apurvsinghgautam/robin/actions/workflows/release.yml"><img alt="Release" src="https://github.com/apurvsinghgautam/robin/actions/workflows/release.yml/badge.svg"></a> <a href="https://github.com/apurvsinghgautam/robin/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/apurvsinghgautam/robin"></a> <a href="https://hub.docker.com/r/apurvsg/robin"><img alt="Docker Pulls" src="https://img.shields.io/docker/pulls/apurvsg/robin"></a>
-   <p align="center">
- <a href="https://www.star-history.com/apurvsinghgautam/robin"><img src="https://api.star-history.com/badge?repo=apurvsinghgautam/robin&type=rank&theme=dark" alt="Star History Rank" /> <img src="https://api.star-history.com/badge?repo=apurvsinghgautam/robin&type=trending&theme=dark" alt="GitHub Trending Repository of the Day" /></a>
-</p>
+   <br><a href="https://github.com/massan71/robin/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/massan71/robin"></a> <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-7C3AED"></a>
    <h1>Robin: AI-Powered Dark Web OSINT Tool</h1>
+   <p><b>By Max Sangalli</b>, based on the original <a href="https://github.com/apurvsinghgautam/robin">Robin</a> by Apurv Singh Gautam.</p>
 
    <p>Robin is an AI-powered tool for conducting dark web OSINT investigations. It leverages LLMs to refine queries, filter search results from dark web search engines, and provide an investigation summary.</p>
    <a href="#installation">Installation</a> &bull; <a href="#robin-as-mcp">Robin as MCP</a> &bull; <a href="TROUBLESHOOTING.md">Troubleshooting</a> &bull; <a href="CONTRIBUTING.md">Contributing</a> &bull; <a href="#acknowledgements">Acknowledgements</a><br><br>
 </div>
 
-> **About this fork.** This is [Robin](https://github.com/apurvsinghgautam/robin) by Apurv Singh Gautam with these additions:
+> **What is new in this version.** Max Sangalli's additions to the [original Robin](https://github.com/apurvsinghgautam/robin) by Apurv Singh Gautam:
 >
 > - **A native macOS app** (`RobinMac/`): runs Tor and Robin in the background and shows Robin in its own window, with API keys in the Keychain. See [RobinMac/README.md](RobinMac/README.md).
 > - **AI-planned, on-subject searches**: ask in plain language. The AI turns the question into several keyword searches, reviews the results and searches again when needed. It drops pages that never name your subject, checks a ransomware victim tracker, and compares the dark web claims with public news. Reports open with a direct answer and add *Dark Web vs Public Reports* and *Connections* sections. The research domain and the model can both be chosen automatically.
+> - **Starts from what you have**: a company, domain, name, email, phone number or username. Each one gets the lookups that suit it (leak-site claims, known breaches, DNS, registration, certificates, public news) and is matched exactly: part of a name never counts. These lookups send what you are searching for, over Tor, to XposedOrNot (emails), ransomware.live and Google News (names and companies), and Google DNS, RDAP and crt.sh (domains).
+> - **A link view** for companies, groups and domains: who claims a leak, who reported it and what the domain points to, with one-click next searches and a CSV export.
+> - **Live sources**: nothing is reused between searches, onion engines that were offline are tested again on every connection, and a report names any source that did not answer.
 > - **A redesigned interface**: a dark theme, a start page with example questions, a live progress view, reports that open on the answer with sources grouped by type, and a history sidebar.
 >
 > Also: all search engines are queried at once with a 25 s deadline, results are ranked before the cap, Ollama API keys (Ollama Cloud) are supported, and the engine list is refreshed.
@@ -63,6 +64,8 @@
 ### Docker [Recommended]
 
 - Pull the latest Robin docker image
+> The `apurvsg/robin` image is the original project's and does not include this version's additions. To run them in Docker, build the image from this repository.
+
 ```bash
 docker pull apurvsg/robin:latest
 ```
@@ -269,7 +272,9 @@ infrastructure rather than on your machine.
 
 ## Acknowledgements
 
+This version is by Max Sangalli. The [original Robin](https://github.com/apurvsinghgautam/robin) was created by Apurv Singh Gautam and is used under the MIT license. From the original project:
+
 - Idea inspiration from [Thomas Roccia](https://x.com/fr0gger_) and his demo of [Perplexity of the Dark Web](https://x.com/fr0gger_/status/1908051083068645558).
-- Tools inspiration from my [OSINT Tools for the Dark Web](https://github.com/apurvsinghgautam/dark-web-osint-tools) repository.
+- Tools inspiration from Apurv Singh Gautam's [OSINT Tools for the Dark Web](https://github.com/apurvsinghgautam/dark-web-osint-tools) repository.
 - LLM Prompt inspiration from [OSINT-Assistant](https://github.com/AXRoux/OSINT-Assistant) repository.
-- Logo Design by my friend [Tanishq Rupaal](https://github.com/Tanq16/)
+- Logo design by [Tanishq Rupaal](https://github.com/Tanq16/)
